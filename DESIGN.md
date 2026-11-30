@@ -33,6 +33,7 @@ A 2D top-down tactical survival shooter. The player is a **commander**, not a sh
 - **Windows:** have health. Enemies path through a window when going round would cost more than about 6 extra tiles, and smash it on the way. A broken window stays open for the rest of the game, gives half cover, can be seen and shot through, and is slow to vault through.
 - **Range:** no soldier is outranged by enemy rifles, so you can always shoot back.
 - Soldiers don't shoot while moving.
+
 ## Roadmap ideas (rough order)
 1. Feel and clarity: sound effects (radio static, muffled fire), damage numbers, a better game-over summary. A full redesign of the skills.
    - Possibly fog of war: only enemies your squad can see are shown, like a real sensor feed.
