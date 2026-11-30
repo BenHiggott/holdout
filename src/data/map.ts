@@ -1,18 +1,21 @@
 // LEVEL LAYOUTS
 // Each map is 40 x 22 tiles. Each character is one tile. Edit these to redesign a level;
-// every row must be the same length.
+// every row must be the same length. Run `npm run check-maps` after editing.
 //
 //   .  outside ground        _  inside floor
 //   #  wall or pillar (blocks movement and sight, full cover)
 //   W  window (blocks movement, can be seen and shot through, half cover, enemies smash through)
 //   D  doorway (open passage)
 //   C  crate / hay bale (blocks movement, can be shot over, half cover)
-//   T  desk / table (same as a crate, indoors)
+//   T  desk / table / bench / pew (same as a crate)
 //   B  sandbags (half cover, enemies can tear them down)
 //   L  low stone wall (half cover, can't be destroyed)
-//   V  vehicle wreck / container (blocks movement and sight, full cover)
+//   V  vehicle / carriage / container (blocks movement and sight, full cover)
 //   1-4  enemy entry zones (named in `zones`)
+//   X  extraction landing zone (outside ground)
 //   P  starting position for one of your soldiers (inside floor)
+
+export type FloorStyle = 'concrete' | 'tile' | 'wood';
 
 export interface MapDef {
   id: string;
@@ -20,6 +23,12 @@ export interface MapDef {
   briefing: string;
   /** Names of the entry zones marked 1-4 in the layout. */
   zones: Record<string, string>;
+  /** Waves to hold before the extraction helicopter is sent. */
+  waves: number;
+  /** Call sign of the extraction landing zone (the X tiles). */
+  lz: string;
+  /** How indoor floors are drawn. */
+  floor: FloorStyle;
   rows: string[];
 }
 
@@ -29,9 +38,12 @@ export const MAPS: MapDef[] = [
     name: 'BLOCKHOUSE',
     briefing: 'A squat four-room block. Two long corridors, two exterior doors and a lot of glass.',
     zones: { '1': 'NORTH ROAD', '2': 'EAST FIELD', '3': 'SOUTH ROAD', '4': 'WEST FIELD' },
+    waves: 8,
+    lz: 'LZ KESTREL',
+    floor: 'concrete',
     rows: [
-      '..................111...................',
-      '..............VV........................',
+      '..................111..............XXX..',
+      '..............VV...................XXX..',
       '......C...........................C.....',
       '........####W####W####W####W####........',
       '........#__T_______#____TT_____#........',
@@ -59,6 +71,9 @@ export const MAPS: MapDef[] = [
     name: 'OFFICES',
     briefing: 'Cramped offices off two crossing corridors. Four entrances, short sightlines, desks everywhere.',
     zones: { '1': 'NORTH CAR PARK', '2': 'EAST STREET', '3': 'SOUTH PLAZA', '4': 'WEST ALLEY' },
+    waves: 8,
+    lz: 'LZ MAGPIE',
+    floor: 'tile',
     rows: [
       '..........VV.......11........VV.........',
       '........................................',
@@ -80,8 +95,8 @@ export const MAPS: MapDef[] = [
       '...#____T_#_______#_C#_TT__TT__TT___#...',
       '...#______#_______#__#______________#...',
       '...###W######W#####DD###W###W###W####...',
-      '.........VV.................VV..........',
-      '................B..33..B................',
+      'XXX......VV.................VV..........',
+      'XXX.............B..33..B................',
     ],
   },
   {
@@ -89,6 +104,9 @@ export const MAPS: MapDef[] = [
     name: 'WAREHOUSE',
     briefing: 'One huge hall with shelving aisles, wide loading bays and a small office block in the corner.',
     zones: { '1': 'NORTH GATE', '2': 'LOADING YARD', '3': 'SOUTH LOT', '4': 'RAIL SIDING' },
+    waves: 10,
+    lz: 'LZ HERON',
+    floor: 'concrete',
     rows: [
       '..................111...................',
       '.......................VVV..............',
@@ -108,9 +126,9 @@ export const MAPS: MapDef[] = [
       '.....#___D____#___C___C___C__VV___#.....',
       '.....#_T_#____#___________________#.C...',
       '.....#___#____#___________________#.....',
-      '.....######W######W#####D#####W####.....',
-      '........................................',
-      '..........C....................C........',
+      '.....######W######W#####D#####W####.XXX.',
+      '....................................XXX.',
+      '..........C....................C....XXX.',
       '........................33..............',
     ],
   },
@@ -119,10 +137,13 @@ export const MAPS: MapDef[] = [
     name: 'FARMSTEAD',
     briefing: 'A farmhouse and a barn across an open yard. Low stone walls, long sightlines, hard to hold both.',
     zones: { '1': 'NORTH FIELD', '2': 'EAST ROAD', '3': 'SOUTH TRACK', '4': 'WOODLINE' },
+    waves: 8,
+    lz: 'LZ ROOK',
+    floor: 'wood',
     rows: [
       '...........111..........................',
-      '4.......C...............................',
-      '4.....................C.................',
+      '4.......C...........................XXX.',
+      '4.....................C.............XXX.',
       '4...................L...................',
       '...###W#####W###....L.................C.',
       '...#_____#_____#....L...................',
@@ -142,6 +163,105 @@ export const MAPS: MapDef[] = [
       '.LLLLLLLLL..LLLLLLL.L...................',
       '..............................C.........',
       '............................333.........',
+    ],
+  },
+  {
+    id: 'compound',
+    name: 'COMPOUND',
+    briefing: 'A walled yard with firing slits, a central HQ and two guard huts. Four gates to hold.',
+    zones: { '1': 'NORTH GATE', '2': 'EAST GATE', '3': 'SOUTH GATE', '4': 'WEST GATE' },
+    waves: 10,
+    lz: 'LZ OSPREY',
+    floor: 'concrete',
+    rows: [
+      '...................11.....C.............',
+      '........................................',
+      '....#####W####W####DD####W####W#####....',
+      '....#..............................#....',
+      '.C..#.##W##.......B..B.............#.C..',
+      '....#.#___#.C..............VV......#....',
+      '....W.#___D........................W....',
+      '....#.#####...##W##D###W##.........#....',
+      '....#.........#_PP____PP_#.........#....',
+      '....#.B.......D__________W..C....B.#....',
+      '4...D.........###D####D###.........D...2',
+      '4...D......C..#_____#____#.........D...2',
+      '....#.B.......WT____D_T__D.......B.#....',
+      '....#.........#___T_#___T#.........#....',
+      '....#.........###D#####W##...#####.#....',
+      '....W...VV...................D___#.W....',
+      '....#.......C.............C..#___#.#....',
+      '..C.#.............B..B.......##W##.#....',
+      '....#..............................#....',
+      '....#####W####W####DD####W####W#####XXX.',
+      '....................................XXX.',
+      '..............C....33...............XXX.',
+    ],
+  },
+  {
+    id: 'raildepot',
+    name: 'RAIL DEPOT',
+    briefing: 'A station hall above the tracks. Parked carriages make long walls of cover with gaps between.',
+    zones: { '1': 'NORTH SIDINGS', '2': 'EAST LINE', '3': 'SOUTH YARD', '4': 'WEST LINE' },
+    waves: 8,
+    lz: 'LZ PLOVER',
+    floor: 'tile',
+    rows: [
+      '..........................111.......XXX.',
+      '....................................XXX.',
+      '......##W###DD#W####W##.............XXX.',
+      '......#__________#____#.......##W##.....',
+      '......#_TT____TT_#_T__W.......#___#.....',
+      '......W__PP_PP___D_T__#.C.....D___W.....',
+      '...C..#__________#____#.......#####.....',
+      '......##W#DD##W#####D##.................',
+      '.........T.....T.....T.....T............',
+      '........................................',
+      '...VVVVVVVV..VVVVVVVV......VVVVVVVV.....',
+      '...VVVVVVVV..VVVVVVVV......VVVVVVVV.....',
+      '4......................................2',
+      '4......................................2',
+      '4.....VVVV.....VVVVVV................C..',
+      '......VVVV.....VVVVVV...................',
+      '........................#####DD#####....',
+      '........................#_______CC_#....',
+      '...........C............D__C_______W....',
+      '...................C....#_C________#....',
+      '........................###W####W###....',
+      '............333.........................',
+    ],
+  },
+  {
+    id: 'village',
+    name: 'VILLAGE',
+    briefing: 'A single street of cottages around a stone church. Many small buildings, none of them strong.',
+    zones: { '1': 'NORTH LANE', '2': 'EAST ROAD', '3': 'CHURCHYARD', '4': 'WEST ROAD' },
+    waves: 8,
+    lz: 'LZ WREN',
+    floor: 'wood',
+    rows: [
+      '..........111...........................',
+      '......................###W####W###......',
+      '............#W###W##..#____TT____#......',
+      '..###W####..#__#___#..#_TTT__TTT_#......',
+      '..#______#..#__#_T_#..W__________W......',
+      '..W_TT___#..#__D___W..#_TTT__TTT_#......',
+      '..#______W..#__#___#..W__PP__PP__W...C..',
+      '..#______#..#__#___#..#__________#......',
+      '..####D###..#D####D#..#####DD#####......',
+      '..LLLL.LLL..............................',
+      '4..........C............C.........VV...2',
+      '4..................VV..................2',
+      '...LLL.LLLL................LLL.LLLLL....',
+      '...###D####...##D####D##...###D#####....',
+      '...#______#...#________#...#_______#....',
+      '...W______#...W________W...#____T__W....',
+      '...#_T____W...####D#####...W_T_____#....',
+      '...#______#...#______T_#...#_______#....',
+      '...#####W##...#_T______#...####W####....',
+      '..............###W##W###............XXX.',
+      '.C.......................C..........XXX.',
+      '.........................33.........XXX.',
     ],
   },
 ];

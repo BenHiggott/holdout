@@ -1,5 +1,6 @@
-import type { EnemyDef, SoldierDef } from '../data/units';
+import type { EnemyDef, SoldierDef, UpgradeKind } from '../data/units';
 import type { Cover, Point } from './grid';
+import { TILE } from './grid';
 
 export class Soldier {
   hp: number;
@@ -24,6 +25,14 @@ export class Soldier {
   autoTimer = 0;
   /** Mission time at which this soldier was killed. */
   diedAt = 0;
+  /** Lifted out by the extraction helicopter: safe, and off the map. */
+  extracted = false;
+  /** Upgrades picked up from airdrops (count of each). */
+  upgrades: Partial<Record<UpgradeKind, number>> = {};
+  /** Seconds spent opening the airdrop crate the soldier is standing on. */
+  opening = 0;
+  /** Direction the soldier is facing, in radians (for drawing). */
+  facing = -Math.PI / 2;
 
   constructor(public def: SoldierDef, pos: Point, tile: Point) {
     this.hp = def.maxHp;
@@ -32,8 +41,18 @@ export class Soldier {
     this.dest = tile;
   }
 
-  get alive() { return this.hp > 0; }
+  /** On the map and able to act (not dead, not already extracted). */
+  get alive() { return this.hp > 0 && !this.extracted; }
+  get dead() { return this.hp <= 0; }
   get moving() { return this.path.length > 0; }
+
+  private up(k: UpgradeKind) { return this.upgrades[k] ?? 0; }
+  get maxHp() { return this.def.maxHp + 30 * this.up('armour'); }
+  /** Weapon range in tiles, including optics upgrades. */
+  get range() { return this.def.range + 2 * this.up('optics'); }
+  get rangePx() { return this.range * TILE; }
+  get damage() { return this.def.damage * (1 + 0.25 * this.up('weapon')); }
+  get accuracy() { return Math.min(0.98, this.def.accuracy + 0.08 * this.up('optics')); }
 }
 
 let nextEnemyId = 1;
@@ -53,6 +72,15 @@ export class Enemy {
   revealed = 0;
   /** Was this enemy visible to the squad last time we checked? */
   seen = false;
+  /** Seconds left stunned by a flashbang: can't move or fight. */
+  stunned = 0;
+  /** 'dugin' enemies head for the landing zone and hold there instead of attacking the squad. */
+  role: 'assault' | 'dugin' = 'assault';
+  hold: Point | null = null;
+  holdPath: Point[] = [];
+  dug = false;
+  /** Direction the enemy is facing, in radians (for drawing). */
+  facing = 0;
 
   constructor(public def: EnemyDef, public x: number, public y: number, hpScale: number) {
     this.maxHp = Math.round(def.maxHp * hpScale);
@@ -72,8 +100,22 @@ export interface BuildJob {
   cost: number; // supplies already spent (refunded if cancelled)
 }
 
+let nextDropId = 1;
+/** A supply crate dropped by parachute. */
+export class Airdrop {
+  readonly id = nextDropId++;
+  fall: number; // seconds until it lands
+  age = 0; // seconds on the ground
+  constructor(public tile: Point, public x: number, public y: number, public kind: UpgradeKind, fallTime: number) {
+    this.fall = fallTime;
+  }
+  get landed() { return this.fall <= 0; }
+}
+
+export interface Mine { x: number; y: number; arm: number; damage: number; radius: number }
+export interface Flare { x: number; y: number; radius: number; life: number; maxLife: number }
 export interface Ghost { x: number; y: number; age: number; heavy: boolean }
 
 export interface Tracer { x1: number; y1: number; x2: number; y2: number; hostile: boolean; life: number; maxLife: number; width: number }
-export interface Blast { x: number; y: number; radius: number; kind: 'explosion' | 'heal' | 'breach' | 'ping' | 'built'; life: number; maxLife: number }
+export interface Blast { x: number; y: number; radius: number; kind: 'explosion' | 'heal' | 'breach' | 'ping' | 'built' | 'flash'; life: number; maxLife: number }
 export interface LogLine { time: number; text: string; level: 'info' | 'warn' | 'alert' }

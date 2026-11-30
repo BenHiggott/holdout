@@ -24,6 +24,10 @@ for (const map of MAPS) {
   }
   for (const id of Object.keys(map.zones)) if (!grid.zones.has(id)) problems.push(`zone ${id} (${map.zones[id]}) isn't on the map`);
 
+  if (!grid.lz.length) problems.push('has no extraction landing zone (X)');
+  for (const t of grid.lz) if (fromStart[t.y * grid.width + t.x] === Infinity) problems.push(`landing zone tile ${grid.gridRef(t)} can't be reached by the squad`);
+  if (!map.waves || map.waves < 1) problems.push('needs a wave count');
+
   // soldier-walkable tiles nobody can reach (e.g. a sealed room)
   let sealed = 0;
   for (let y = 0; y < grid.height; y++) for (let x = 0; x < grid.width; x++) {
@@ -33,7 +37,7 @@ for (const map of MAPS) {
 
   const count = (t: string) => grid.tiles.flat().filter((x) => x === t).length;
   const half = ['crate', 'desk', 'sandbags', 'lowwall'].reduce((a, t) => a + count(t), 0);
-  const stats = `${count('window')} windows, ${count('door')} door tiles, ${half} half-cover objects, ${count('vehicle')} vehicle tiles, ${grid.zones.size} entry zones`;
+  const stats = `${count('window')} windows, ${count('door')} door tiles, ${half} half-cover objects, ${count('vehicle')} vehicle tiles, ${grid.zones.size} entry zones, ${map.waves} waves, ${map.lz}`;
   if (problems.length) { failed = true; console.log(`✗ ${map.name}: ${stats}`); for (const p of problems) console.log(`    - ${p}`); }
   else console.log(`✓ ${map.name}: ${stats}`);
 }

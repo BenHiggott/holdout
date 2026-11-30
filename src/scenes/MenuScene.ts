@@ -1,10 +1,9 @@
-// Mission setup screen: choose a map, review the squad, set options, deploy.
-// The squad panel is laid out so it can grow into real squad selection later.
+// Mission setup screen: choose an operation (map), pick a squad from the roster, set options, deploy.
 
 import Phaser from 'phaser';
 import { Grid, type TileType } from '../core/grid';
 import { MAPS } from '../data/map';
-import { SQUAD } from '../data/units';
+import { DEFAULT_SQUAD, ROSTER, SQUAD_SIZE } from '../data/units';
 import { LAYOUT } from '../ui/Renderer';
 import { C, FONT, hex } from '../ui/theme';
 
@@ -14,13 +13,15 @@ interface Rect { x: number; y: number; w: number; h: number }
 const W = LAYOUT.width;
 const H = LAYOUT.height;
 const PAD = 24;
-const GAP = 16;
-const CARD_W = (W - PAD * 2 - GAP * 3) / 4;
-const MAP_Y = 96;
-const MAP_H = 352;
-const SQUAD_Y = 494;
-const SQUAD_H = 236;
-const MINI = 7; // pixels per tile in the map previews
+const OPS_Y = 96;
+const ROW_H = 42;
+const LIST_W = 300;
+const PREVIEW_X = PAD + LIST_W + 20;
+const MINI = 12; // pixels per tile in the big preview
+const ROSTER_Y = 448;
+const CARD_GAP = 8;
+const CARD_W = (W - PAD * 2 - CARD_GAP * (ROSTER.length - 1)) / ROSTER.length;
+const CARD_H = 300;
 
 const MINI_COLORS: Partial<Record<TileType, number>> = {
   ground: 0x0a0c0d, floor: 0x1c2024, door: 0x2c3236, wall: 0x6d747a, vehicle: 0x50575c,
@@ -30,36 +31,46 @@ const MINI_COLORS: Partial<Record<TileType, number>> = {
 export class MenuScene extends Phaser.Scene {
   private mapIndex = 0;
   private fog = true;
-  private auto: boolean[] = [];
+  private squad: string[] = [];
+  private auto: Record<string, boolean> = {};
   private hover: string | null = null;
   private grids: Grid[] = [];
   private gfx!: Phaser.GameObjects.Graphics;
-  private mapCards: Rect[] = [];
-  private squadCards: Rect[] = [];
+  private rows: Rect[] = [];
+  private cards: Rect[] = [];
+  private autoChips: Rect[] = [];
   private fogButton!: Rect;
   private deployButton!: Rect;
-  private texts: { mapName: Text[]; autoLabel: Text[]; fog: Text; deploy: Text } = {} as never;
+  private message = '';
+  private messageTimer = 0;
+  private t: {
+    rowName: Text[]; rowSub: Text[]; mapName: Text; mapBrief: Text; mapZones: Text; mapFacts: Text;
+    cardName: Text[]; cardState: Text[]; cardAuto: Text[]; squadCount: Text; fog: Text; deploy: Text; message: Text;
+  } = {} as never;
 
   constructor() { super('Menu'); }
 
   create() {
     this.mapIndex = this.registry.get('mapIndex') ?? 0;
     this.fog = this.registry.get('fog') ?? true;
-    this.auto = this.registry.get('autoSkills') ?? SQUAD.map(() => true);
+    this.squad = [...(this.registry.get('squad') ?? DEFAULT_SQUAD)];
+    this.auto = { ...(this.registry.get('autoSkills') ?? {}) };
     this.grids = MAPS.map((m) => new Grid(m));
+    this.rows = [];
+    this.cards = [];
+    this.autoChips = [];
     this.cameras.main.setBackgroundColor(hex(C.bg));
 
     this.gfx = this.add.graphics();
-    this.drawStaticText();
+    this.buildText();
     this.drawScanlines();
     this.cameras.main.postFX?.addVignette(0.5, 0.5, 0.95, 0.35);
 
     this.input.on('pointermove', (p: Phaser.Input.Pointer) => { this.hover = this.hitTest(p.x, p.y); });
     this.input.on('pointerdown', (p: Phaser.Input.Pointer) => this.click(this.hitTest(p.x, p.y)));
     const kb = this.input.keyboard!;
-    kb.on('keydown-LEFT', () => this.pickMap(this.mapIndex - 1));
-    kb.on('keydown-RIGHT', () => this.pickMap(this.mapIndex + 1));
-    ['ONE', 'TWO', 'THREE', 'FOUR'].forEach((k, i) => kb.on(`keydown-${k}`, () => this.pickMap(i)));
+    kb.on('keydown-UP', () => this.pickMap(this.mapIndex - 1));
+    kb.on('keydown-DOWN', () => this.pickMap(this.mapIndex + 1));
     kb.on('keydown-F', () => this.click('fog'));
     kb.on('keydown-ENTER', () => this.click('deploy'));
   }
@@ -68,32 +79,44 @@ export class MenuScene extends Phaser.Scene {
     return this.add.text(x, y, str, { fontFamily: FONT, fontSize: `${size}px`, color: hex(color), resolution: 2, ...extra }).setDepth(2);
   }
 
-  private pickMap(i: number) { this.mapIndex = (i + MAPS.length) % MAPS.length; }
+  private say(msg: string) { this.message = msg; this.messageTimer = 2.5; }
+
+  private pickMap(i: number) { this.mapIndex = (i + MAPS.length) % MAPS.length; this.refreshMap(); }
 
   private click(target: string | null) {
     if (!target) return;
-    if (target.startsWith('map')) {
+    if (target.startsWith('row')) {
       const i = Number(target.slice(3));
       if (i === this.mapIndex) this.click('deploy'); else this.pickMap(i);
-    } else if (target.startsWith('unit')) {
-      const i = Number(target.slice(4));
-      this.auto[i] = !this.auto[i];
+    } else if (target.startsWith('auto')) {
+      const d = ROSTER[Number(target.slice(4))];
+      if (d.skill.autoable === false) { this.say(`${d.skill.name.toUpperCase()} IS ALWAYS YOUR CALL`); return; }
+      this.auto[d.id] = !(this.auto[d.id] ?? true);
+    } else if (target.startsWith('card')) {
+      const d = ROSTER[Number(target.slice(4))];
+      if (this.squad.includes(d.id)) this.squad = this.squad.filter((id) => id !== d.id);
+      else if (this.squad.length >= SQUAD_SIZE) this.say(`SQUAD IS FULL (${SQUAD_SIZE}). CLICK A SOLDIER IN THE SQUAD TO STAND THEM DOWN.`);
+      else this.squad.push(d.id);
     } else if (target === 'fog') {
       this.fog = !this.fog;
     } else if (target === 'deploy') {
+      if (!this.squad.length) { this.say('PICK AT LEAST ONE SOLDIER'); return; }
       this.registry.set('mapIndex', this.mapIndex);
       this.registry.set('fog', this.fog);
-      this.registry.set('autoSkills', [...this.auto]);
+      this.registry.set('squad', [...this.squad]);
+      this.registry.set('autoSkills', { ...this.auto });
       this.scene.start('Game');
     }
   }
 
   private hitTest(x: number, y: number): string | null {
     const inside = (r: Rect) => x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h;
-    const m = this.mapCards.findIndex(inside);
-    if (m >= 0) return `map${m}`;
-    const u = this.squadCards.findIndex(inside);
-    if (u >= 0) return `unit${u}`;
+    const row = this.rows.findIndex(inside);
+    if (row >= 0) return `row${row}`;
+    const chip = this.autoChips.findIndex(inside);
+    if (chip >= 0) return `auto${chip}`;
+    const card = this.cards.findIndex(inside);
+    if (card >= 0) return `card${card}`;
     if (inside(this.fogButton)) return 'fog';
     if (inside(this.deployButton)) return 'deploy';
     return null;
@@ -101,54 +124,82 @@ export class MenuScene extends Phaser.Scene {
 
   // ───────────────────────────── layout (text is created once) ─────────────────────────────
 
-  private drawStaticText() {
+  private buildText() {
     this.text(PAD, 13, 'HOLDOUT', 18, C.text);
-    this.text(PAD + 96, 17, '//  TACTICAL DEFENCE COMMAND', 13, C.textDim);
-    this.text(W - PAD, 17, 'PROTOTYPE BUILD 0.4', 11, C.textFaint).setOrigin(1, 0);
+    this.text(PAD + 96, 17, '//  TACTICAL DEFENCE COMMAND  //  MISSION SETUP', 13, C.textDim);
+    this.text(W - PAD, 17, 'PROTOTYPE BUILD 0.5', 11, C.textFaint).setOrigin(1, 0);
 
-    this.text(PAD, MAP_Y - 26, 'SELECT OPERATION', 12, C.accent);
-    this.text(W - PAD, MAP_Y - 25, '← →  OR  1-4  TO CHOOSE   //   CLICK AGAIN OR ENTER TO DEPLOY', 10, C.textDim).setOrigin(1, 0);
-
-    this.texts.mapName = [];
+    // operations list
+    this.text(PAD, OPS_Y - 26, 'SELECT OPERATION', 12, C.accent);
+    this.text(PAD + LIST_W, OPS_Y - 25, '↑ ↓ TO CHOOSE', 10, C.textDim).setOrigin(1, 0);
+    this.t.rowName = []; this.t.rowSub = [];
     MAPS.forEach((m, i) => {
-      const x = PAD + i * (CARD_W + GAP), y = MAP_Y;
-      this.mapCards.push({ x, y, w: CARD_W, h: MAP_H });
-      this.text(x + 12, y + 11, `OP ${String(i + 1).padStart(2, '0')}`, 10, C.textDim);
-      this.texts.mapName.push(this.text(x + 12, y + 24, m.name, 17, C.text));
-      const by = y + 56 + this.grids[i].height * MINI + 12;
-      this.text(x + 12, by, m.briefing, 11, C.textDim, { wordWrap: { width: CARD_W - 24 }, lineSpacing: 3 });
-      this.text(x + 12, by + 58, 'ENTRY ZONES', 9, C.textFaint);
-      this.text(x + 12, by + 72, Object.values(m.zones).join('  ·  '), 10, C.text, { wordWrap: { width: CARD_W - 24 }, lineSpacing: 3 });
-      const g = this.grids[i];
-      const count = (t: TileType) => g.tiles.flat().filter((v) => v === t).length;
-      const cover = (['crate', 'desk', 'sandbags', 'lowwall', 'vehicle'] as TileType[]).reduce((a, t) => a + count(t), 0);
-      this.text(x + 12, y + MAP_H - 22, `${count('window')} WINDOWS   ${count('door')} DOOR TILES   ${cover} COVER`, 10, C.textDim);
+      const y = OPS_Y + i * ROW_H;
+      this.rows.push({ x: PAD, y, w: LIST_W, h: ROW_H - 4 });
+      this.text(PAD + 12, y + 6, `OP ${String(i + 1).padStart(2, '0')}`, 10, C.textFaint);
+      this.t.rowName.push(this.text(PAD + 56, y + 4, m.name, 15, C.text));
+      this.t.rowSub.push(this.text(PAD + 56, y + 22, `${m.waves} WAVES   //   EXTRACT ${m.lz}`, 10, C.textDim));
     });
 
-    this.text(PAD, SQUAD_Y - 26, 'SQUAD  //  4 OF 4 ASSIGNED', 12, C.accent);
-    this.text(W - PAD, SQUAD_Y - 25, 'CLICK A SOLDIER TO SET THEIR SKILL TO AUTO OR MANUAL   //   SQUAD SELECTION COMES IN A LATER BUILD', 10, C.textDim).setOrigin(1, 0);
-    this.texts.autoLabel = [];
-    SQUAD.forEach((d, i) => {
-      const x = PAD + i * (CARD_W + GAP), y = SQUAD_Y;
-      this.squadCards.push({ x, y, w: CARD_W, h: SQUAD_H });
-      this.text(x + 16 + 19, y + 22, d.code, 11, C.friendly).setOrigin(0.5);
-      this.text(x + 64, y + 10, d.name.toUpperCase(), 17, C.text);
-      this.text(x + 64, y + 30, d.role.toUpperCase(), 11, C.textDim);
-      const stats = `HP ${d.maxHp}   RANGE ${d.range}   SPEED ${d.speed}`;
-      this.text(x + 16, y + 58, stats, 11, C.text);
-      this.text(x + 16, y + 84, 'SKILL', 9, C.textFaint);
-      this.text(x + 16, y + 98, d.skill.name.toUpperCase(), 13, C.text);
-      this.text(x + 16, y + 118, `${d.skill.description} Cooldown ${d.skill.cooldown}s.`, 11, C.textDim, { wordWrap: { width: CARD_W - 32 }, lineSpacing: 3 });
-      this.texts.autoLabel.push(this.text(x + 16, y + SQUAD_H - 28, '', 12, C.accent));
+    // selected operation details
+    const dx = PREVIEW_X + 40 * MINI + 20, dw = W - PAD - dx;
+    this.t.mapName = this.text(dx, OPS_Y - 4, '', 22, C.accent);
+    this.t.mapBrief = this.text(dx, OPS_Y + 30, '', 12, C.text, { wordWrap: { width: dw }, lineSpacing: 4 });
+    this.text(dx, OPS_Y + 108, 'ENTRY ZONES', 9, C.textFaint);
+    this.t.mapZones = this.text(dx, OPS_Y + 122, '', 11, C.text, { lineSpacing: 4 });
+    this.t.mapFacts = this.text(dx, OPS_Y + 200, '', 11, C.textDim, { lineSpacing: 5 });
+    const ly = OPS_Y + 22 * MINI + 8;
+    this.text(PREVIEW_X + 14, ly, 'YOUR SQUAD', 9, C.textDim);
+    this.text(PREVIEW_X + 126, ly, 'ENEMY ENTRY', 9, C.textDim);
+    this.text(PREVIEW_X + 244, ly, 'EXTRACTION LZ', 9, C.textDim);
+
+    // roster
+    this.t.squadCount = this.text(PAD, ROSTER_Y - 26, '', 12, C.accent);
+    this.text(W - PAD, ROSTER_Y - 25, 'CLICK A SOLDIER TO ADD OR REMOVE THEM   //   CLICK AUTO TO SET WHETHER THEY USE THEIR SKILL ON THEIR OWN', 10, C.textDim).setOrigin(1, 0);
+    this.t.cardName = []; this.t.cardState = []; this.t.cardAuto = [];
+    ROSTER.forEach((d, i) => {
+      const x = PAD + i * (CARD_W + CARD_GAP), y = ROSTER_Y;
+      this.cards.push({ x, y, w: CARD_W, h: CARD_H });
+      this.autoChips.push({ x: x + 8, y: y + CARD_H - 30, w: CARD_W - 16, h: 22 });
+      const ww = { wordWrap: { width: CARD_W - 20 }, lineSpacing: 2 };
+      this.text(x + 10 + 18, y + 20, d.code, 10, C.friendly).setOrigin(0.5);
+      this.t.cardName.push(this.text(x + 54, y + 9, d.name.toUpperCase(), 14, C.text));
+      this.text(x + 54, y + 25, d.role.toUpperCase(), 9, C.textDim);
+      this.text(x + 10, y + 42, `HP ${d.maxHp}   RANGE ${d.range}\nSPEED ${d.speed}`, 10, C.text, { lineSpacing: 2 });
+      this.text(x + 10, y + 74, d.skill.name.toUpperCase(), 11, C.accent);
+      this.text(x + 10, y + 90, `${d.skill.description} ${d.skill.cooldown}s cooldown.`, 10, C.textDim, ww);
+      if (d.trait) this.text(x + 10, y + 160, d.trait, 10, C.text, ww);
+      this.text(x + 10, y + 206, `"${d.bio}"`, 10, C.textFaint, ww);
+      this.t.cardState.push(this.text(x + CARD_W / 2, y + CARD_H - 48, '', 11, C.textDim).setOrigin(0.5, 0));
+      this.t.cardAuto.push(this.text(x + CARD_W / 2, y + CARD_H - 19, '', 10, C.text).setOrigin(0.5));
     });
 
-    const by = H - 72;
+    // footer
+    const by = H - 70;
     this.fogButton = { x: PAD, y: by, w: 220, h: 48 };
-    this.texts.fog = this.text(PAD + 16, by + 16, '', 13, C.text);
+    this.t.fog = this.text(PAD + 16, by + 16, '', 13, C.text);
     this.text(PAD + 244, by + 9, 'IN MISSION:  CLICK SELECT & MOVE  //  RIGHT-CLICK DESELECT  //  Q SKILL  //  A AUTO', 11, C.textDim);
-    this.text(PAD + 244, by + 27, 'B FORTIFY  //  SPACE PAUSE (ORDERS STILL WORK)  //  F FOG  //  ENTER NEXT WAVE', 11, C.textDim);
-    this.deployButton = { x: W - PAD - 260, y: by, w: 260, h: 48 };
-    this.texts.deploy = this.text(W - PAD - 130, by + 24, '', 16, C.bg).setOrigin(0.5);
+    this.text(PAD + 244, by + 27, 'B FORTIFY  //  SPACE PAUSE  //  F FOG  //  WALK ONTO AIRDROPS TO OPEN THEM', 11, C.textDim);
+    this.t.message = this.text(W / 2, by - 20, '', 12, C.accent).setOrigin(0.5);
+    this.deployButton = { x: W - PAD - 280, y: by, w: 280, h: 48 };
+    this.t.deploy = this.text(W - PAD - 140, by + 24, '', 15, C.bg).setOrigin(0.5);
+    this.refreshMap();
+  }
+
+  private refreshMap() {
+    const m = MAPS[this.mapIndex];
+    const g = this.grids[this.mapIndex];
+    const count = (t: TileType) => g.tiles.flat().filter((v) => v === t).length;
+    const lz = g.gridRef(g.tileAt(g.lzCenter().x, g.lzCenter().y));
+    this.t.mapName.setText(m.name);
+    this.t.mapBrief.setText(m.briefing);
+    this.t.mapZones.setText(Object.values(m.zones).join('\n'));
+    this.t.mapFacts.setText([
+      `HOLD ${m.waves} WAVES, THEN EXTRACT`,
+      `LANDING ZONE: ${m.lz} (${lz})`,
+      `${count('window')} WINDOWS  //  ${count('door')} DOOR TILES`,
+      `${['crate', 'desk', 'sandbags', 'lowwall'].reduce((a, t) => a + count(t as TileType), 0)} COVER OBJECTS  //  ${count('vehicle')} VEHICLE TILES`,
+    ].join('\n'));
   }
 
   private drawScanlines() {
@@ -158,59 +209,77 @@ export class MenuScene extends Phaser.Scene {
 
   // ───────────────────────────── per frame ─────────────────────────────
 
-  update(time: number) {
+  update(time: number, delta: number) {
     const g = this.gfx;
     const now = time / 1000;
     g.clear();
-
     g.fillStyle(C.panel).fillRect(0, 0, W, 46);
     g.lineStyle(1, C.panelEdge).lineBetween(0, 45.5, W, 45.5);
 
+    // operations list
     MAPS.forEach((_, i) => {
-      const r = this.mapCards[i];
-      const sel = i === this.mapIndex;
-      const hov = this.hover === `map${i}`;
+      const r = this.rows[i];
+      const sel = i === this.mapIndex, hov = this.hover === `row${i}`;
       g.fillStyle(sel ? 0x111417 : C.panel).fillRect(r.x, r.y, r.w, r.h);
-      g.lineStyle(sel ? 1.5 : 1, sel ? C.accent : hov ? C.textDim : C.panelEdge).strokeRect(r.x + 0.5, r.y + 0.5, r.w, r.h);
-      if (sel) corners(g, r.x - 3, r.y - 3, r.w + 6, r.h + 6, 10, C.accent);
-      this.texts.mapName[i].setColor(hex(sel ? C.accent : C.text));
-      this.drawMiniMap(g, i, r.x + 12, r.y + 56, sel, now);
+      g.lineStyle(1, sel ? C.accent : hov ? C.textDim : C.panelEdge).strokeRect(r.x + 0.5, r.y + 0.5, r.w, r.h);
+      if (sel) g.fillStyle(C.accent).fillRect(r.x, r.y, 3, r.h);
+      this.t.rowName[i].setColor(hex(sel ? C.accent : C.text));
+    });
+    this.drawMiniMap(g, this.mapIndex, PREVIEW_X, OPS_Y, now);
+
+    // roster
+    this.t.squadCount.setText(`SQUAD  //  ${this.squad.length} OF ${SQUAD_SIZE} ASSIGNED`);
+    ROSTER.forEach((d, i) => {
+      const r = this.cards[i];
+      const slot = this.squad.indexOf(d.id);
+      const inSquad = slot >= 0;
+      const hov = this.hover === `card${i}` || this.hover === `auto${i}`;
+      g.fillStyle(inSquad ? 0x111417 : C.panel).fillRect(r.x, r.y, r.w, r.h);
+      g.lineStyle(inSquad ? 1.5 : 1, inSquad ? C.accent : hov ? C.textDim : C.panelEdge).strokeRect(r.x + 0.5, r.y + 0.5, r.w, r.h);
+      if (inSquad) corners(g, r.x - 3, r.y - 3, r.w + 6, r.h + 6, 8, C.accent);
+      g.lineStyle(1.25, inSquad ? C.accent : C.friendly).strokeRect(r.x + 10.5, r.y + 12.5, 36, 16);
+      this.t.cardName[i].setColor(hex(inSquad ? C.accent : C.text));
+      this.t.cardState[i].setText(inSquad ? `IN SQUAD  //  KEY ${slot + 1}` : 'AVAILABLE').setColor(hex(inSquad ? C.accent : C.textFaint));
+
+      const chip = this.autoChips[i];
+      const autoable = d.skill.autoable !== false;
+      const on = autoable && (this.auto[d.id] ?? true);
+      g.lineStyle(1, this.hover === `auto${i}` ? C.text : C.panelEdge).strokeRect(chip.x + 0.5, chip.y + 0.5, chip.w, chip.h);
+      if (on) g.fillStyle(C.accent, 0.15).fillRect(chip.x + 1, chip.y + 1, chip.w - 1, chip.h - 1);
+      this.t.cardAuto[i].setText(!autoable ? 'MANUAL ONLY' : on ? 'AUTO SKILL: ON' : 'AUTO SKILL: OFF').setColor(hex(on ? C.accent : C.textDim));
     });
 
-    SQUAD.forEach((_, i) => {
-      const r = this.squadCards[i];
-      const hov = this.hover === `unit${i}`;
-      g.fillStyle(C.panel).fillRect(r.x, r.y, r.w, r.h);
-      g.lineStyle(1, hov ? C.textDim : C.panelEdge).strokeRect(r.x + 0.5, r.y + 0.5, r.w, r.h);
-      // NATO-style friendly frame
-      g.lineStyle(1.25, C.friendly).strokeRect(r.x + 16.5, r.y + 12.5, 38, 20);
-      const on = this.auto[i];
-      this.texts.autoLabel[i].setText(on ? '■ AUTO SKILL: ON' : '□ AUTO SKILL: OFF (MANUAL)').setColor(hex(on ? C.accent : C.textDim));
-    });
-
+    // footer
     const fb = this.fogButton;
     g.lineStyle(1, this.hover === 'fog' ? C.text : C.panelEdge).strokeRect(fb.x + 0.5, fb.y + 0.5, fb.w, fb.h);
-    this.texts.fog.setText(`F  FOG OF WAR: ${this.fog ? 'ON' : 'OFF'}`).setColor(hex(this.fog ? C.text : C.textDim));
-
+    this.t.fog.setText(`F  FOG OF WAR: ${this.fog ? 'ON' : 'OFF'}`).setColor(hex(this.fog ? C.text : C.textDim));
     const db = this.deployButton;
+    const ready = this.squad.length > 0;
     const pulse = 0.85 + 0.15 * Math.sin(now * 3);
-    g.fillStyle(C.accent, this.hover === 'deploy' ? 1 : pulse).fillRect(db.x, db.y, db.w, db.h);
-    this.texts.deploy.setText(`DEPLOY TO ${MAPS[this.mapIndex].name}  ▸`);
+    g.fillStyle(ready ? C.accent : C.textFaint, this.hover === 'deploy' ? 1 : pulse).fillRect(db.x, db.y, db.w, db.h);
+    this.t.deploy.setText(ready ? `DEPLOY TO ${MAPS[this.mapIndex].name}  ▸` : 'PICK A SQUAD');
+
+    this.messageTimer -= delta / 1000;
+    this.t.message.setText(this.messageTimer > 0 ? this.message : '');
   }
 
-  private drawMiniMap(g: Phaser.GameObjects.Graphics, i: number, x0: number, y0: number, selected: boolean, now: number) {
+  private drawMiniMap(g: Phaser.GameObjects.Graphics, i: number, x0: number, y0: number, now: number) {
     const grid = this.grids[i];
     for (let y = 0; y < grid.height; y++) {
       for (let x = 0; x < grid.width; x++) {
-        const c = MINI_COLORS[grid.get(x, y)] ?? 0x0a0c0d;
-        g.fillStyle(c).fillRect(x0 + x * MINI, y0 + y * MINI, MINI, MINI);
+        g.fillStyle(MINI_COLORS[grid.get(x, y)] ?? 0x0a0c0d).fillRect(x0 + x * MINI, y0 + y * MINI, MINI, MINI);
       }
     }
-    // entry zones in amber, squad start positions in white
-    const a = selected ? 0.6 + 0.4 * Math.sin(now * 4) : 0.6;
-    for (const tiles of grid.zones.values()) for (const t of tiles) g.fillStyle(C.accent, a).fillRect(x0 + t.x * MINI + 1, y0 + t.y * MINI + 1, MINI - 2, MINI - 2);
-    for (const t of grid.starts) g.fillStyle(C.friendly).fillRect(x0 + t.x * MINI + 1, y0 + t.y * MINI + 1, MINI - 2, MINI - 2);
+    const a = 0.6 + 0.4 * Math.sin(now * 4);
+    for (const tiles of grid.zones.values()) for (const t of tiles) g.fillStyle(C.danger, a).fillRect(x0 + t.x * MINI + 2, y0 + t.y * MINI + 2, MINI - 4, MINI - 4);
+    for (const t of grid.lz) g.fillStyle(C.accent, 0.8).fillRect(x0 + t.x * MINI + 1, y0 + t.y * MINI + 1, MINI - 2, MINI - 2);
+    for (const t of grid.starts) g.fillStyle(C.friendly).fillRect(x0 + t.x * MINI + 2, y0 + t.y * MINI + 2, MINI - 4, MINI - 4);
     g.lineStyle(1, C.panelEdge).strokeRect(x0 - 0.5, y0 - 0.5, grid.width * MINI + 1, grid.height * MINI + 1);
+    // legend swatches
+    const ly = y0 + grid.height * MINI + 10;
+    g.fillStyle(C.friendly).fillRect(x0, ly, 8, 8);
+    g.fillStyle(C.danger).fillRect(x0 + 112, ly, 8, 8);
+    g.fillStyle(C.accent).fillRect(x0 + 230, ly, 8, 8);
   }
 }
 

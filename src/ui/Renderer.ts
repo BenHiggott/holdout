@@ -1,13 +1,16 @@
 // Draws everything: map, units, effects and the command console HUD.
 // Game rules live in GameScene; this file only reads its state, so the look can change freely.
+// Terrain textures live in terrain.ts, unit figures in figures.ts.
 
 import Phaser from 'phaser';
 import { TILE, type Cover, type Point } from '../core/grid';
-import type { Soldier, Enemy } from '../core/entities';
+import type { Soldier, Enemy, Airdrop } from '../core/entities';
 import type { GameScene } from '../scenes/GameScene';
 import { clock, pad2 } from '../core/format';
-import { LAST_KNOWN_FADE } from '../data/units';
+import { AIRDROP, LAST_KNOWN_FADE, UPGRADES, type UpgradeKind } from '../data/units';
 import { C, FONT, hex } from './theme';
+import { drawTerrain } from './terrain';
+import { SOLDIER_STYLE, drawChopper, drawCrateDrop, drawPerson, thermalGlow, thermalStyle, type Weapon } from './figures';
 
 const MAP_W = 40 * TILE;
 const MAP_H = 22 * TILE;
@@ -25,10 +28,15 @@ const LOG_X = LAYOUT.cardX + 4 * (LAYOUT.cardW + LAYOUT.cardGap);
 const LOG_W = MAP_W - LOG_X - 8;
 const LOG_LINES = 4;
 
+/** What each role carries, for drawing. */
+const WEAPONS: Record<string, Weapon> = {
+  rifleman: 'rifle', gunner: 'lmg', sniper: 'sniper', medic: 'pistol', engineer: 'rifle', breacher: 'shotgun', scout: 'rifle', radio: 'rifle',
+};
+
 type Text = Phaser.GameObjects.Text;
 type Gfx = Phaser.GameObjects.Graphics;
 
-interface Card { name: Text; status: Text; role: Text; hpLabel: Text; hp: Text; skill: Text; skillVal: Text; kia: Text; kiaSub: Text }
+interface Card { name: Text; status: Text; role: Text; hpLabel: Text; hp: Text; skill: Text; skillVal: Text; big: Text; sub: Text }
 
 export class Renderer {
   private base: Gfx;
@@ -38,6 +46,8 @@ export class Renderer {
   private fx: Gfx;
   private unitTexts: Text[];
   private zoneLabels: { id: string; text: Text }[] = [];
+  private lzLabel: Text;
+  private dropLabels = new Map<number, Text>();
   private cards: Card[];
   private status: Text;
   private intel: Text;
@@ -58,9 +68,12 @@ export class Renderer {
     this.drawGridLabels();
     this.fogGfx = scene.add.graphics().setDepth(3);
     this.makeZoneLabels();
+    const lz = s.grid.lzCenter();
+    this.lzLabel = this.text(lz.x, lz.y + TILE * 1.9, s.map.lz, 10, C.textDim).setOrigin(0.5, 0).setDepth(4);
+    if (lz.y > (s.grid.height - 3) * TILE) this.lzLabel.setY(lz.y - TILE * 1.9).setOrigin(0.5, 1);
     this.world = scene.add.graphics().setDepth(5);
 
-    this.unitTexts = s.soldiers.map((so) => this.text(0, 0, so.def.code, 10, C.friendly).setOrigin(0.5).setDepth(6));
+    this.unitTexts = s.soldiers.map((so) => this.text(0, 0, so.def.code, 8, C.friendly).setOrigin(0.5).setDepth(7));
 
     this.hud = scene.add.graphics().setDepth(20).setScrollFactor(0);
     this.status = this.text(10, 6, '', 13, C.text).setScrollFactor(0).setDepth(21);
@@ -80,8 +93,8 @@ export class Renderer {
         hp: mk(LAYOUT.cardW - 20, 40, 11, C.text).setOrigin(1, 0),
         skill: mk(0, 57, 11, C.textDim),
         skillVal: mk(LAYOUT.cardW - 20, 57, 11, C.text).setOrigin(1, 0),
-        kia: mk(LAYOUT.cardW / 2 - 10, 44, 20, C.danger).setOrigin(0.5),
-        kiaSub: mk(LAYOUT.cardW / 2 - 10, 66, 11, C.danger).setOrigin(0.5),
+        big: mk(LAYOUT.cardW / 2 - 10, 44, 20, C.danger).setOrigin(0.5),
+        sub: mk(LAYOUT.cardW / 2 - 10, 66, 11, C.danger).setOrigin(0.5),
       };
     });
 
@@ -103,135 +116,7 @@ export class Renderer {
     return this.s.add.text(x, y, str, { fontFamily: FONT, fontSize: `${size}px`, color: hex(color), resolution: 2, ...extra });
   }
 
-  // ───────────────────────────── map layers ─────────────────────────────
-
-  /** Redraws the terrain. Called whenever the grid changes (something built or destroyed). */
-  private drawBase() {
-    const { grid } = this.s;
-    const g = this.base;
-    g.clear();
-    this.structures = [];
-    const isSolid = (x: number, y: number) => ['wall', 'window', 'broken', 'boarded'].includes(grid.get(x, y));
-    const under = (x: number, y: number) => (grid.isIndoors(x, y) ? C.floor : C.ground);
-
-    for (let y = 0; y < grid.height; y++) {
-      for (let x = 0; x < grid.width; x++) {
-        const t = grid.get(x, y);
-        const px = x * TILE, py = y * TILE;
-        if (grid.isDestructible(x, y)) this.structures.push({ x, y });
-        switch (t) {
-          case 'ground':
-            g.fillStyle(C.ground).fillRect(px, py, TILE, TILE);
-            g.fillStyle(C.groundDot).fillRect(px, py, 2, 2);
-            break;
-          case 'floor':
-          case 'door':
-            g.fillStyle(C.floor).fillRect(px, py, TILE, TILE);
-            g.lineStyle(1, C.floorGrid).strokeRect(px + 0.5, py + 0.5, TILE, TILE);
-            if (t === 'door') {
-              g.fillStyle(C.door);
-              if (isSolid(x - 1, y)) g.fillRect(px, py + 4, 3, TILE - 8);
-              if (isSolid(x + 1, y)) g.fillRect(px + TILE - 3, py + 4, 3, TILE - 8);
-              if (isSolid(x, y - 1)) g.fillRect(px + 4, py, TILE - 8, 3);
-              if (isSolid(x, y + 1)) g.fillRect(px + 4, py + TILE - 3, TILE - 8, 3);
-            }
-            break;
-          case 'wall':
-            g.fillStyle(C.wall).fillRect(px, py, TILE, TILE);
-            g.lineStyle(1.5, C.wallEdge);
-            if (!isSolid(x - 1, y)) g.lineBetween(px + 0.5, py, px + 0.5, py + TILE);
-            if (!isSolid(x + 1, y)) g.lineBetween(px + TILE - 0.5, py, px + TILE - 0.5, py + TILE);
-            if (!isSolid(x, y - 1)) g.lineBetween(px, py + 0.5, px + TILE, py + 0.5);
-            if (!isSolid(x, y + 1)) g.lineBetween(px, py + TILE - 0.5, px + TILE, py + TILE - 0.5);
-            break;
-          case 'vehicle': {
-            g.fillStyle(under(x, y)).fillRect(px, py, TILE, TILE);
-            const v = (xx: number, yy: number) => grid.get(xx, yy) === 'vehicle';
-            g.fillStyle(C.vehicle).fillRect(px + (v(x - 1, y) ? 0 : 3), py + (v(x, y - 1) ? 0 : 3),
-              TILE - (v(x - 1, y) ? 0 : 3) - (v(x + 1, y) ? 0 : 3), TILE - (v(x, y - 1) ? 0 : 3) - (v(x, y + 1) ? 0 : 3));
-            g.lineStyle(1.5, C.wallEdge);
-            if (!v(x - 1, y)) g.lineBetween(px + 3, py + (v(x, y - 1) ? 0 : 3), px + 3, py + TILE - (v(x, y + 1) ? 0 : 3));
-            if (!v(x + 1, y)) g.lineBetween(px + TILE - 3, py + (v(x, y - 1) ? 0 : 3), px + TILE - 3, py + TILE - (v(x, y + 1) ? 0 : 3));
-            if (!v(x, y - 1)) g.lineBetween(px + (v(x - 1, y) ? 0 : 3), py + 3, px + TILE - (v(x + 1, y) ? 0 : 3), py + 3);
-            if (!v(x, y + 1)) g.lineBetween(px + (v(x - 1, y) ? 0 : 3), py + TILE - 3, px + TILE - (v(x + 1, y) ? 0 : 3), py + TILE - 3);
-            g.lineStyle(1, C.crateEdge, 0.5).lineBetween(px + 8, py + 8, px + TILE - 8, py + TILE - 8);
-            break;
-          }
-          case 'crate':
-            g.fillStyle(under(x, y)).fillRect(px, py, TILE, TILE);
-            g.fillStyle(C.crate).fillRect(px + 4, py + 4, TILE - 8, TILE - 8);
-            g.lineStyle(1, C.crateEdge).strokeRect(px + 4.5, py + 4.5, TILE - 9, TILE - 9);
-            for (let k = 0; k < 3; k++) g.lineBetween(px + 5 + k * 8, py + TILE - 5, px + TILE - 5, py + 5 + k * 8);
-            break;
-          case 'desk':
-            g.fillStyle(C.floor).fillRect(px, py, TILE, TILE);
-            g.lineStyle(1, C.floorGrid).strokeRect(px + 0.5, py + 0.5, TILE, TILE);
-            g.fillStyle(C.crate).fillRect(px + 3, py + 7, TILE - 6, TILE - 14);
-            g.lineStyle(1, C.crateEdge).strokeRect(px + 3.5, py + 7.5, TILE - 7, TILE - 15);
-            g.lineBetween(px + 3, py + 12, px + TILE - 3, py + 12);
-            break;
-          case 'lowwall':
-            g.fillStyle(C.ground).fillRect(px, py, TILE, TILE);
-            g.fillStyle(C.lowwall).fillRect(px + 2, py + 2, TILE - 4, TILE - 4);
-            g.lineStyle(1, C.crateEdge, 0.8);
-            g.lineBetween(px + 2, py + 16, px + TILE - 2, py + 16);
-            g.lineBetween(px + 12, py + 2, px + 12, py + 16).lineBetween(px + 22, py + 16, px + 22, py + TILE - 2);
-            break;
-          case 'sandbags':
-            g.fillStyle(under(x, y)).fillRect(px, py, TILE, TILE);
-            g.fillStyle(C.sandbag);
-            g.lineStyle(1, C.crateEdge);
-            for (const [cx, cy] of [[9, 11], [23, 11], [16, 21], [5, 22], [27, 22]]) {
-              g.fillEllipse(px + cx, py + cy, 13, 9);
-              g.strokeEllipse(px + cx, py + cy, 13, 9);
-            }
-            break;
-          case 'window':
-          case 'broken':
-          case 'boarded':
-            this.drawWindow(g, x, y, t);
-            break;
-        }
-      }
-    }
-  }
-
-  private drawWindow(g: Gfx, x: number, y: number, t: 'window' | 'broken' | 'boarded') {
-    const { grid } = this.s;
-    const px = x * TILE, py = y * TILE;
-    const solid = (xx: number, yy: number) => ['wall', 'window', 'broken', 'boarded'].includes(grid.get(xx, yy));
-    const horizontal = solid(x - 1, y) || solid(x + 1, y);
-
-    g.fillStyle(t === 'broken' ? C.floor : C.wall).fillRect(px, py, TILE, TILE);
-    if (horizontal) g.fillStyle(C.wall).fillRect(px, py, 4, TILE).fillRect(px + TILE - 4, py, 4, TILE);
-    else g.fillStyle(C.wall).fillRect(px, py, TILE, 4).fillRect(px, py + TILE - 4, TILE, 4);
-
-    if (t === 'window') {
-      g.fillStyle(C.bg);
-      g.lineStyle(1, C.glass);
-      if (horizontal) {
-        g.fillRect(px + 4, py + 11, TILE - 8, 10);
-        g.lineBetween(px + 4, py + 11.5, px + TILE - 4, py + 11.5).lineBetween(px + 4, py + 20.5, px + TILE - 4, py + 20.5);
-      } else {
-        g.fillRect(px + 11, py + 4, 10, TILE - 8);
-        g.lineBetween(px + 11.5, py + 4, px + 11.5, py + TILE - 4).lineBetween(px + 20.5, py + 4, px + 20.5, py + TILE - 4);
-      }
-    } else if (t === 'broken') {
-      g.fillStyle(C.glass, 0.5);
-      for (let k = 0; k < 5; k++) {
-        const h = (x * 31 + y * 17 + k * 13) % 23;
-        g.fillRect(px + 6 + h, py + 6 + ((h * 7 + k * 5) % 20), 2, 2);
-      }
-    } else {
-      // boarded up: planks nailed across the opening
-      g.fillStyle(C.plank);
-      g.lineStyle(1, C.bg);
-      for (let k = 0; k < 3; k++) {
-        if (horizontal) { g.fillRect(px + 2, py + 6 + k * 7, TILE - 4, 5); g.strokeRect(px + 2.5, py + 6.5 + k * 7, TILE - 5, 5); }
-        else { g.fillRect(px + 6 + k * 7, py + 2, 5, TILE - 4); g.strokeRect(px + 6.5 + k * 7, py + 2.5, 5, TILE - 5); }
-      }
-    }
-  }
+  // ───────────────────────────── static layers ─────────────────────────────
 
   private drawGridLabels() {
     const { grid } = this.s;
@@ -278,7 +163,10 @@ export class Renderer {
 
   draw() {
     const s = this.s;
-    if (s.grid.version !== this.drawnVersion) { this.drawBase(); this.drawnVersion = s.grid.version; }
+    if (s.grid.version !== this.drawnVersion) {
+      this.structures = drawTerrain(this.base, s.grid, s.map.floor);
+      this.drawnVersion = s.grid.version;
+    }
     if (s.visVersion !== this.drawnVis) { this.drawFog(); this.drawnVis = s.visVersion; }
 
     const g = this.world;
@@ -287,7 +175,9 @@ export class Renderer {
     const now = s.time.now / 1000;
 
     this.drawZones(g, now);
+    this.drawLz(g, now);
     for (const t of this.structures) this.drawDamage(g, t);
+    for (const f of s.flares) this.drawFlare(g, f.x, f.y, f.radius, f.life / f.maxLife, now);
 
     // planned and in-progress fortifications
     for (const so of s.soldiers) {
@@ -301,7 +191,7 @@ export class Renderer {
 
     // selected soldier: weapon range, path, hovered tile
     if (sel && s.phase !== 'gameover') {
-      dottedCircle(g, sel.x, sel.y, sel.def.range * TILE, C.accent, 0.3);
+      dottedCircle(g, sel.x, sel.y, sel.rangePx, C.accent, 0.3);
       if (sel.path.length) {
         g.fillStyle(C.accent, 0.6);
         let prev: Point = sel;
@@ -326,9 +216,12 @@ export class Renderer {
       corners(g, so.dest.x * TILE + 4, so.dest.y * TILE + 4, TILE - 8, TILE - 8, 5, C.friendlyDim, 0.8);
     }
 
+    this.drawDrops(g, now);
+    for (const m of s.mines) this.drawMine(g, m.x, m.y, m.arm <= 0, now);
+
     for (const gh of s.ghosts) {
       const a = 0.6 * (1 - gh.age / LAST_KNOWN_FADE);
-      g.lineStyle(1, C.hostileWarm, a).strokePoints(diamond(gh.x, gh.y, gh.heavy ? 14 : 10), true);
+      g.lineStyle(1, C.hostileWarm, a).strokePoints(diamond(gh.x, gh.y, gh.heavy ? 12 : 9), true);
       g.fillStyle(C.hostileWarm, a).fillRect(gh.x - 1, gh.y - 1, 2, 2);
     }
     for (const e of s.enemies) if (s.enemyVisible(e)) this.drawEnemy(g, e, now);
@@ -344,6 +237,8 @@ export class Renderer {
       if (b.kind === 'explosion') {
         g.fillStyle(C.hostileHot, 0.4 * (1 - k)).fillCircle(b.x, b.y, r);
         g.lineStyle(2, C.hostileHot, 1 - k).strokeCircle(b.x, b.y, r);
+      } else if (b.kind === 'flash') {
+        g.fillStyle(C.hostileHot, 0.65 * (1 - k)).fillCircle(b.x, b.y, b.radius);
       } else if (b.kind === 'heal' || b.kind === 'built') {
         g.lineStyle(2, C.friendly, 1 - k).strokeCircle(b.x, b.y, r);
         if (b.kind === 'heal') g.fillStyle(C.friendly, 1 - k).fillRect(b.x - 6, b.y - 1.5, 12, 3).fillRect(b.x - 1.5, b.y - 6, 3, 12);
@@ -352,6 +247,7 @@ export class Renderer {
         g.lineStyle(b.kind === 'ping' ? 1.5 : 2, C.accent, 1 - k).strokeCircle(b.x, b.y, r);
       }
     }
+    this.drawChopperIfAny(g, now);
 
     if (s.mode === 'skill' && sel) this.drawTargeting(g, sel);
     this.drawHud(now);
@@ -361,7 +257,7 @@ export class Renderer {
   /** Entry zones: dim diamonds, pulsing amber where the next (or current) wave comes from. */
   private drawZones(g: Gfx, now: number) {
     const s = this.s;
-    const active = new Set(s.phase === 'gameover' ? [] : s.plan.zones);
+    const active = new Set(s.phase === 'gameover' || s.phase === 'extract' ? [] : s.plan.zones);
     for (const [id, tiles] of s.grid.zones) {
       const on = active.has(id);
       const a = on ? 0.55 + 0.45 * Math.sin(now * 4) : 1;
@@ -375,6 +271,80 @@ export class Renderer {
     for (const { id, text } of this.zoneLabels) {
       const on = active.has(id);
       text.setColor(hex(on ? C.accent : C.textFaint)).setAlpha(on ? 0.7 + 0.3 * Math.sin(now * 4) : 1);
+    }
+  }
+
+  /** The extraction landing zone: quiet until it's time to go, then it pulses. */
+  private drawLz(g: Gfx, now: number) {
+    const s = this.s;
+    if (!s.grid.lz.length) return;
+    const xs = s.grid.lz.map((p) => p.x), ys = s.grid.lz.map((p) => p.y);
+    const x0 = Math.min(...xs) * TILE, y0 = Math.min(...ys) * TILE;
+    const w = (Math.max(...xs) + 1) * TILE - x0, h = (Math.max(...ys) + 1) * TILE - y0;
+    const live = s.phase === 'extract';
+    const a = live ? 0.6 + 0.4 * Math.sin(now * 5) : 0.5;
+    corners(g, x0 - 3, y0 - 3, w + 6, h + 6, 10, live ? C.accent : C.textDim, a);
+    this.lzLabel.setText(live ? `${s.map.lz}  //  EXFIL` : s.map.lz).setColor(hex(live ? C.accent : C.textDim)).setAlpha(live ? a : 0.8);
+  }
+
+  private drawChopperIfAny(g: Gfx, now: number) {
+    const s = this.s;
+    if (s.phase !== 'extract' && !(s.phase === 'gameover' && s.outcome === 'extracted')) return;
+    const lz = s.grid.lzCenter();
+    const rotor = now * 18;
+    if (s.phase === 'extract' && s.chopperEta > 0) {
+      if (s.chopperEta > 7) return;
+      // flying in from the nearest side edge
+      const fromX = lz.x > MAP_W / 2 ? MAP_W + 80 : -80;
+      const t = 1 - s.chopperEta / 7;
+      const ease = 1 - (1 - t) * (1 - t);
+      const x = fromX + (lz.x - fromX) * ease, y = lz.y - 60 * (1 - ease);
+      drawChopper(g, x, y, Math.atan2(lz.y - y, lz.x - fromX), rotor, 1 - ease);
+    } else {
+      drawChopper(g, lz.x, lz.y, lz.x > MAP_W / 2 ? Math.PI : 0, rotor, 0);
+    }
+  }
+
+  private drawFlare(g: Gfx, x: number, y: number, r: number, life: number, now: number) {
+    const flick = 0.8 + 0.2 * Math.sin(now * 23) * Math.sin(now * 7);
+    g.fillStyle(C.hostileHot, 0.05 * life * flick).fillCircle(x, y, r);
+    g.lineStyle(1, C.hostileHot, 0.2 * life).strokeCircle(x, y, r);
+    g.fillStyle(C.hostileHot, 0.9 * flick).fillCircle(x, y, 3);
+    g.fillStyle(C.hostileHot, 0.2 * flick).fillCircle(x, y, 9);
+  }
+
+  private drawMine(g: Gfx, x: number, y: number, armed: boolean, now: number) {
+    g.fillStyle(C.soldierGear).fillRect(x - 6, y - 3, 12, 6);
+    g.lineStyle(1, C.friendlyDim).strokeRect(x - 6, y - 3, 12, 6);
+    if (armed && Math.sin(now * 6) > 0) g.fillStyle(C.accent).fillRect(x - 1, y - 1, 2, 2);
+  }
+
+  private drawDrops(g: Gfx, now: number) {
+    const s = this.s;
+    const live = new Set<number>();
+    for (const d of s.drops) {
+      live.add(d.id);
+      drawCrateDrop(g, d.x, d.y, d.fall, 0.6 + 0.4 * Math.sin(now * 4));
+      let label = this.dropLabels.get(d.id);
+      if (!label) {
+        label = this.text(d.x, d.y - 24, UPGRADES[d.kind].name, 9, C.accent).setOrigin(0.5, 1).setDepth(7);
+        this.dropLabels.set(d.id, label);
+      }
+      label.setVisible(d.landed);
+      if (d.landed) this.drawDropTimers(g, d);
+    }
+    for (const [id, t] of this.dropLabels) if (!live.has(id)) { t.destroy(); this.dropLabels.delete(id); }
+  }
+
+  private drawDropTimers(g: Gfx, d: Airdrop) {
+    // time left before the crate is lost
+    const left = 1 - d.age / AIRDROP.lifetime;
+    g.lineStyle(1.5, C.accent, 0.5).beginPath().arc(d.x, d.y, 16, -Math.PI / 2, -Math.PI / 2 + left * Math.PI * 2).strokePath();
+    // whoever is opening it
+    const opener = this.s.soldiers.find((so) => so.alive && so.opening > 0 && this.s.grid.tileAt(so.x, so.y).x === d.tile.x && this.s.grid.tileAt(so.x, so.y).y === d.tile.y);
+    if (opener) {
+      g.fillStyle(C.textFaint).fillRect(d.x - 12, d.y + 13, 24, 3);
+      g.fillStyle(C.accent).fillRect(d.x - 12, d.y + 13, 24 * Math.min(1, opener.opening / AIRDROP.openTime), 3);
     }
   }
 
@@ -397,7 +367,7 @@ export class Renderer {
     }
     corners(g, px + 1, py + 1, TILE - 2, TILE - 2, 7, C.accent, 1);
     g.fillStyle(C.accent, 0.35);
-    if (opt.kind === 'sandbags') for (const [cx, cy] of [[9, 11], [23, 11], [16, 21]]) g.fillEllipse(px + cx, py + cy, 13, 9);
+    if (opt.kind === 'sandbags') for (const [cx, cy] of [[9, 11], [23, 11], [16, 20], [5, 23], [27, 23]]) g.fillEllipse(px + cx, py + cy, 14, 9);
     else for (let k = 0; k < 3; k++) g.fillRect(px + 4, py + 6 + k * 7, TILE - 8, 5);
   }
 
@@ -420,59 +390,74 @@ export class Renderer {
   }
 
   private drawEnemy(g: Gfx, e: Enemy, now: number) {
+    const heavy = e.def.id === 'heavy';
+    const scale = heavy ? 1.75 : e.def.id === 'rusher' ? 1.2 : 1.3;
     const r = e.def.radius * TILE;
-    // thermal bloom: white-hot core with a soft halo
-    g.fillStyle(C.hostileHot, 0.05).fillCircle(e.x, e.y, r * 2.4);
-    g.fillStyle(C.hostileHot, 0.1).fillCircle(e.x, e.y, r * 1.6);
-    g.fillStyle(C.hostileHot, 0.95).fillCircle(e.x, e.y, r * 0.8);
-    // hostile track marker: a diamond (doubled for heavies, crossed for gunmen)
+    thermalGlow(g, e.x, e.y, r);
+    drawPerson(g, e.x, e.y, e.facing, e.def.ranged ? 'rifle' : 'none', thermalStyle(scale, e.hitFlash > 0));
+
+    // hostile track marker: a small diamond above the head (doubled for heavies, crossed for gunmen,
+    // underlined for enemies dug in by the landing zone)
+    const mx = e.x, my = e.y - 15 * scale;
     const pulse = e.breaching ? 0.5 + 0.5 * Math.sin(now * 14) : 1;
-    const color = e.hitFlash > 0 || e.breaching ? C.accent : C.hostileWarm;
-    const d = r * 1.7;
-    g.lineStyle(1.25, color, pulse);
-    g.strokePoints(diamond(e.x, e.y, d), true);
-    if (e.def.id === 'heavy') g.strokePoints(diamond(e.x, e.y, d + 5), true);
-    if (e.def.id === 'gunman') g.lineBetween(e.x - d, e.y, e.x + d, e.y);
+    const color = e.hitFlash > 0 || e.breaching ? C.accent : e.role === 'dugin' ? C.accent : C.hostileWarm;
+    g.lineStyle(1.25, color, pulse).strokePoints(diamond(mx, my, 5), true);
+    if (heavy) g.strokePoints(diamond(mx, my, 8), true);
+    if (e.def.ranged) g.lineBetween(mx - 5, my, mx + 5, my);
+    if (e.role === 'dugin') g.lineBetween(mx - 7, my + 8, mx + 7, my + 8);
     if (e.hp < e.maxHp) {
-      g.fillStyle(C.textFaint).fillRect(e.x - d, e.y - d - 6, d * 2, 2);
-      g.fillStyle(C.hostileWarm).fillRect(e.x - d, e.y - d - 6, (d * 2 * e.hp) / e.maxHp, 2);
+      g.fillStyle(C.textFaint).fillRect(mx - 9, my - 10, 18, 2);
+      g.fillStyle(C.hostileWarm).fillRect(mx - 9, my - 10, (18 * e.hp) / e.maxHp, 2);
+    }
+    if (e.stunned > 0) {
+      // dazed: little sparks circling the head
+      g.lineStyle(1.25, C.accent, 0.9);
+      for (let k = 0; k < 3; k++) {
+        const a = now * 8 + (k * Math.PI * 2) / 3;
+        const sx = e.x + Math.cos(a) * 9, sy = e.y + Math.sin(a) * 5 - 4;
+        g.lineBetween(sx - 2, sy, sx + 2, sy).lineBetween(sx, sy - 2, sx, sy + 2);
+      }
     }
   }
 
   private drawSoldier(g: Gfx, so: Soldier, i: number, now: number) {
     const label = this.unitTexts[i];
-    if (!so.alive) {
-      g.lineStyle(2, C.danger, 0.7).lineBetween(so.x - 8, so.y - 8, so.x + 8, so.y + 8).lineBetween(so.x + 8, so.y - 8, so.x - 8, so.y + 8);
-      label.setText(`${so.def.name.toUpperCase()} KIA`).setPosition(so.x, so.y + 16).setColor(hex(C.danger)).setAlpha(0.8);
+    if (so.extracted) { label.setVisible(false); return; }
+    if (so.dead) {
+      drawPerson(g, so.x, so.y, so.facing + 1.2, 'none', { ...SOLDIER_STYLE, body: C.friendlyDim, head: C.friendlyDim, helmet: C.soldierOutline, alpha: 0.7 });
+      g.lineStyle(2, C.danger, 0.8).lineBetween(so.x - 8, so.y - 8, so.x + 8, so.y + 8).lineBetween(so.x + 8, so.y - 8, so.x - 8, so.y + 8);
+      label.setVisible(true).setText(`${so.def.name.toUpperCase()} KIA`).setPosition(so.x, so.y + 18).setColor(hex(C.danger)).setAlpha(0.85).setFontSize(9);
       return;
     }
     const x = so.x + so.lean.x, y = so.y + so.lean.y;
     const selected = i === this.s.selected;
-    const w = 28, h = 18;
 
-    if (so.aim) {
-      const a = Math.atan2(so.aim.y - y, so.aim.x - x);
-      g.lineStyle(2, C.friendly, 0.8).lineBetween(x + Math.cos(a) * 12, y + Math.sin(a) * 10, x + Math.cos(a) * 20, y + Math.sin(a) * 17);
-    }
-    // NATO-style friendly frame: a rectangle
-    g.fillStyle(C.panel, 0.9).fillRect(x - w / 2, y - h / 2, w, h);
-    g.lineStyle(selected ? 2 : 1.25, so.hurtFlash > 0 ? C.danger : selected ? C.accent : C.friendly).strokeRect(x - w / 2, y - h / 2, w, h);
-    if (selected) corners(g, x - w / 2 - 5, y - h / 2 - 5, w + 10, h + 10, 5, C.accent, 1);
-    if (so.overdrive > 0) g.lineStyle(1, C.accent, 0.5 + 0.5 * Math.sin(now * 20)).strokeRect(x - w / 2 - 3, y - h / 2 - 3, w + 6, h + 6);
-    label.setText(so.def.code).setPosition(x, y).setColor(hex(selected ? C.accent : C.friendly)).setAlpha(1);
+    if (selected) corners(g, x - 17, y - 17, 34, 34, 7, C.accent, 1);
+    if (so.overdrive > 0) g.lineStyle(1, C.accent, 0.5 + 0.5 * Math.sin(now * 20)).strokeCircle(x, y, 18);
+    drawPerson(g, x, y, so.facing, WEAPONS[so.def.id] ?? 'rifle', so.hurtFlash > 0 ? { ...SOLDIER_STYLE, body: C.danger } : SOLDIER_STYLE);
+    // IFF strobe: a short blink on the shoulder, as a thermal sight would show it
+    if ((now + i * 0.3) % 1.4 < 0.12) g.fillStyle(C.hostileHot).fillRect(x - 1.5, y - 1.5, 3, 3);
 
-    const frac = so.hp / so.def.maxHp;
-    g.fillStyle(C.textFaint).fillRect(x - w / 2, y + h / 2 + 3, w, 3);
-    g.fillStyle(frac > 0.35 ? C.friendly : C.danger).fillRect(x - w / 2, y + h / 2 + 3, w * frac, 3);
+    // NATO-style friendly tag above the figure
+    const ty = y - 28, tw = 26, th = 12;
+    g.fillStyle(C.panel, 0.85).fillRect(x - tw / 2, ty - th / 2, tw, th);
+    g.lineStyle(1, selected ? C.accent : C.friendly, 0.95).strokeRect(x - tw / 2, ty - th / 2, tw, th);
+    g.lineStyle(1, selected ? C.accent : C.friendly, 0.6).lineBetween(x, ty + th / 2, x, y - 12);
+    label.setVisible(true).setText(so.def.code).setPosition(x, ty).setColor(hex(selected ? C.accent : C.friendly)).setAlpha(1).setFontSize(8);
+
+    // HP strip under the figure
+    const frac = so.hp / so.maxHp;
+    g.fillStyle(C.textFaint).fillRect(x - 12, y + 15, 24, 3);
+    g.fillStyle(frac > 0.35 ? C.friendly : C.danger).fillRect(x - 12, y + 15, 24 * frac, 3);
 
     // cover against whoever is shooting at this soldier right now
     if (so.threatCover) {
-      const cx = x + w / 2 + 2, cy = y - h / 2 - 8;
+      const cx = x + tw / 2 + 3, cy = ty - 4;
       if (so.threatCover === 'none') {
-        g.fillStyle(C.danger, 0.6 + 0.4 * Math.sin(now * 12)).fillRect(cx, cy, 6, 6);
+        g.fillStyle(C.danger, 0.6 + 0.4 * Math.sin(now * 12)).fillRect(cx, cy, 7, 7);
       } else {
-        g.lineStyle(1, C.friendly).strokeRect(cx + 0.5, cy + 0.5, 6, 6);
-        g.fillStyle(C.friendly).fillRect(cx, so.threatCover === 'full' ? cy : cy + 3, 7, so.threatCover === 'full' ? 7 : 4);
+        g.lineStyle(1, C.friendly).strokeRect(cx + 0.5, cy + 0.5, 7, 7);
+        g.fillStyle(C.friendly).fillRect(cx, so.threatCover === 'full' ? cy : cy + 4, 8, so.threatCover === 'full' ? 8 : 4);
       }
     }
   }
@@ -480,17 +465,42 @@ export class Renderer {
   private drawTargeting(g: Gfx, sel: Soldier) {
     const s = this.s;
     const skill = sel.def.skill;
-    if (skill.kind === 'grenade') {
-      const ok = Math.hypot(s.pointer.x - sel.x, s.pointer.y - sel.y) <= skill.range! * TILE;
-      const col = ok ? C.accent : C.danger;
-      dottedCircle(g, sel.x, sel.y, skill.range! * TILE, C.accent, 0.5);
-      g.fillStyle(col, 0.12).fillCircle(s.pointer.x, s.pointer.y, skill.radius! * TILE);
-      g.lineStyle(1.5, col, 0.9).strokeCircle(s.pointer.x, s.pointer.y, skill.radius! * TILE);
-      g.lineBetween(s.pointer.x - 6, s.pointer.y, s.pointer.x + 6, s.pointer.y).lineBetween(s.pointer.x, s.pointer.y - 6, s.pointer.x, s.pointer.y + 6);
-    } else if (skill.kind === 'piercing') {
-      const end = s.piercingEnd(sel, s.pointer);
-      g.lineStyle(1.5, C.accent, 0.8).lineBetween(sel.x, sel.y, end.x, end.y);
-      g.strokeCircle(end.x, end.y, 4);
+    const p = s.pointer;
+    const ok = s.skillInRange(sel, p);
+    const col = ok ? C.accent : C.danger;
+    if (skill.kind !== 'piercing' && skill.kind !== 'airdrop') dottedCircle(g, sel.x, sel.y, (skill.range ?? 0) * TILE, C.accent, 0.5);
+    switch (skill.kind) {
+      case 'grenade':
+      case 'flashbang':
+      case 'flare': {
+        const r = skill.radius! * TILE;
+        g.fillStyle(col, skill.kind === 'flare' ? 0.06 : 0.12).fillCircle(p.x, p.y, r);
+        g.lineStyle(1.5, col, 0.9).strokeCircle(p.x, p.y, r);
+        g.lineBetween(p.x - 6, p.y, p.x + 6, p.y).lineBetween(p.x, p.y - 6, p.x, p.y + 6);
+        break;
+      }
+      case 'claymore': {
+        const t = s.grid.tileAt(p.x, p.y);
+        const c = s.grid.center(t);
+        const good = ok && s.grid.isWalkable(t.x, t.y);
+        g.lineStyle(1, good ? C.accent : C.danger, 0.6).strokeCircle(c.x, c.y, skill.radius! * TILE);
+        corners(g, t.x * TILE + 1, t.y * TILE + 1, TILE - 2, TILE - 2, 7, good ? C.accent : C.danger, 1);
+        this.drawMine(g, c.x, c.y, false, 0);
+        break;
+      }
+      case 'piercing': {
+        const end = s.piercingEnd(sel, p);
+        g.lineStyle(1.5, C.accent, 0.8).lineBetween(sel.x, sel.y, end.x, end.y);
+        g.strokeCircle(end.x, end.y, 4);
+        break;
+      }
+      case 'airdrop': {
+        const t = s.grid.tileAt(p.x, p.y);
+        const good = s.dropTileOk(t);
+        corners(g, t.x * TILE + 1, t.y * TILE + 1, TILE - 2, TILE - 2, 7, good ? C.accent : C.danger, 1);
+        if (good) drawCrateDrop(g, t.x * TILE + TILE / 2, t.y * TILE + TILE / 2, 0, 0.5);
+        break;
+      }
     }
   }
 
@@ -504,18 +514,23 @@ export class Renderer {
     // top status bar: status line + intel line
     h.fillStyle(C.panel).fillRect(0, 0, MAP_W, TOP_H);
     h.lineStyle(1, C.panelEdge).lineBetween(0, TOP_H - 0.5, MAP_W, TOP_H - 0.5);
-    const parts = ['HOLDOUT', s.map.name, `WAVE ${pad2(s.wave)}`];
-    if (s.phase === 'wave') parts.push(`HOSTILES ${s.enemies.length + s.spawnQueue.length}`);
+    const parts = ['HOLDOUT', s.map.name, `WAVE ${pad2(s.wave)}/${pad2(s.map.waves)}`];
+    if (s.phase === 'wave') parts.push(`HOSTILES ${s.enemies.filter((e) => e.role !== 'dugin').length + s.spawnQueue.length}`);
+    if (s.dugInCount) parts.push(`DUG IN ${s.dugInCount}`);
     parts.push(`KILLS ${s.kills}`, `SUPPLIES ${pad2(s.supplies)}`, `T+${clock(s.missionTime)}`);
     if (s.paused) parts.push('PAUSED');
     if (!s.fog) parts.push('FOG OFF');
     this.status.setText(parts.join('  //  ')).setColor(hex(s.paused ? C.accent : C.text));
 
     let intel = '';
+    const final = s.plan.number === s.map.waves ? ' (FINAL)' : '';
     if (s.phase === 'setup') intel = `INTEL  WAVE ${pad2(s.plan.number)}: ${s.planText(s.plan)}   //   PRESS ENTER TO BEGIN`;
-    else if (s.phase === 'intermission') intel = `INTEL  WAVE ${pad2(s.plan.number)} IN ${pad2(Math.ceil(s.intermission))}S: ${s.planText(s.plan)}   //   ENTER TO START NOW`;
+    else if (s.phase === 'intermission') intel = `INTEL  WAVE ${pad2(s.plan.number)}${final} IN ${pad2(Math.ceil(s.intermission))}S: ${s.planText(s.plan)}   //   ENTER TO START NOW`;
     else if (s.phase === 'wave') intel = `ENGAGED  WAVE ${pad2(s.wave)}: ${s.planText(s.plan)}`;
-    this.intel.setText(intel).setColor(hex(s.phase === 'wave' ? C.textDim : C.accent));
+    else if (s.phase === 'extract' && s.chopperEta > 0) intel = `EXFIL  CHOPPER ETA ${pad2(Math.ceil(s.chopperEta))}S   //   GET YOUR SQUAD TO ${s.map.lz} (${s.lzRef})`;
+    else if (s.phase === 'extract') intel = `EXFIL  CHOPPER ON THE GROUND AT ${s.map.lz}: LEAVING IN ${pad2(Math.ceil(s.chopperGround))}S   //   ${s.extractedCount} ABOARD`;
+    this.intel.setText(intel).setColor(hex(s.phase === 'wave' ? C.textDim : s.phase === 'extract' && s.chopperEta <= 0 ? C.danger : C.accent))
+      .setAlpha(s.phase === 'extract' ? 0.75 + 0.25 * Math.sin(now * 5) : 1);
 
     // bottom console
     h.fillStyle(C.panel).fillRect(0, LAYOUT.hudTop, MAP_W, HUD_H);
@@ -539,22 +554,34 @@ export class Renderer {
     let banner = '';
     let bannerY = TOP_H + 70;
     let edge = C.accent;
+    let color = C.text;
     if (s.phase === 'gameover') {
-      const held = Math.max(0, s.wave - 1);
-      banner = `SQUAD LOST\n\nHELD ${pad2(held)} WAVE${held === 1 ? '' : 'S'}   ${s.kills} KILLS   SCORE ${s.score}\n\nR OR CLICK TO REDEPLOY   //   M MAP SELECT`;
       bannerY = TOP_H + MAP_H / 2;
-      edge = C.danger;
+      const tail = `${s.kills} KILLS   //   SCORE ${s.score}\n\nR OR CLICK TO REDEPLOY   //   M MISSION SETUP`;
+      if (s.outcome === 'extracted') {
+        const left = s.soldiers.filter((so) => so.alive).length;
+        const lost = s.soldiers.filter((so) => so.dead).length;
+        banner = `MISSION COMPLETE\n\n${s.extractedCount} OF ${s.soldiers.length} EXTRACTED FROM ${s.map.lz}` +
+          `${lost ? `   //   ${lost} KIA` : ''}${left ? `   //   ${left} LEFT BEHIND` : ''}\n${s.map.waves} WAVES HELD   //   ${tail}`;
+        edge = C.accent; color = C.accent;
+      } else if (s.outcome === 'missed') {
+        banner = `EXTRACTION FAILED\n\nTHE CHOPPER LEFT WITHOUT YOU\n${tail}`;
+        edge = C.danger; color = C.danger;
+      } else {
+        const held = Math.max(0, s.wave - 1);
+        banner = `SQUAD LOST\n\nHELD ${held} OF ${s.map.waves} WAVES   //   ${tail}`;
+        edge = C.danger; color = C.danger;
+      }
     } else if (s.paused) {
       banner = 'PAUSED\nISSUE ORDERS, THEN PRESS SPACE TO RESUME';
     } else if (s.phase === 'setup' && s.briefingOpen) {
-      banner = `${s.map.name}\n${s.map.briefing}\nPOSITION YOUR SQUAD   //   B FORTIFY   //   M BACK TO MAP SELECT   //   ENTER BEGIN WAVE 01`;
+      banner = `${s.map.name}  //  HOLD ${s.map.waves} WAVES, THEN EXTRACT FROM ${s.map.lz}\n${s.map.briefing}\nPOSITION YOUR SQUAD   //   B FORTIFY   //   M BACK TO MISSION SETUP   //   ENTER BEGIN WAVE 01`;
       bannerY = TOP_H + MAP_H - 62;
     }
-    this.banner.setText(banner).setVisible(!!banner).setY(bannerY).setColor(hex(s.phase === 'gameover' ? C.danger : C.text));
+    this.banner.setText(banner).setVisible(!!banner).setY(bannerY).setColor(hex(color));
     if (banner) {
       const b = this.banner.getBounds();
       const box = new Phaser.Geom.Rectangle(b.x - 24, b.y - 14, b.width + 48, b.height + 28);
-      // fade the setup briefing out of the way when the cursor is over it
       const over = s.phase === 'setup' && box.contains(s.pointer.x, s.pointer.y + TOP_H);
       const a = over ? 0.12 : 1;
       this.banner.setAlpha(a);
@@ -566,7 +593,9 @@ export class Renderer {
     let hint = s.hintTimer > 0 ? s.hint : '';
     const sel = s.selectedSoldier;
     if (s.mode === 'skill' && sel) hint = `${sel.def.skill.name.toUpperCase()}: CLICK A TARGET   (RIGHT-CLICK CANCELS)`;
-    if (s.mode === 'fortify' && sel) hint = `FORTIFY: CLICK FLOOR FOR SANDBAGS OR A WINDOW TO BOARD IT UP (2 SUPPLIES)   (RIGHT-CLICK CANCELS)`;
+    if (s.mode === 'fortify' && sel) {
+      hint = `FORTIFY: CLICK FLOOR FOR SANDBAGS OR A WINDOW TO BOARD IT UP (${s.fortifyCost(sel, 'sandbags')} SUPPLIES)   (RIGHT-CLICK CANCELS)`;
+    }
     if (s.hintTimer > 0) hint = s.hint;
     this.hint.setText(hint).setVisible(!!hint).setAlpha(s.mode !== 'move' && s.hintTimer <= 0 ? 0.75 + 0.25 * Math.sin(now * 6) : 1);
   }
@@ -576,21 +605,23 @@ export class Renderer {
     const x = LAYOUT.cardX + i * (LAYOUT.cardW + LAYOUT.cardGap), y = LAYOUT.hudTop + 8;
     const card = this.cards[i];
     const selected = i === s.selected && so.alive;
-    const dead = !so.alive;
+    const gone = so.dead || so.extracted;
+    const accent = so.extracted ? C.friendly : C.danger;
 
-    if (dead) h.fillStyle(C.kiaFill).fillRect(x + 0.5, y + 0.5, LAYOUT.cardW, LAYOUT.cardH);
-    h.lineStyle(dead ? 1.5 : 1, dead ? C.danger : selected ? C.accent : C.panelEdge, dead ? 0.8 : 1).strokeRect(x + 0.5, y + 0.5, LAYOUT.cardW, LAYOUT.cardH);
+    if (gone) h.fillStyle(so.extracted ? C.exfilFill : C.kiaFill).fillRect(x + 0.5, y + 0.5, LAYOUT.cardW, LAYOUT.cardH);
+    h.lineStyle(gone ? 1.5 : 1, gone ? accent : selected ? C.accent : C.panelEdge, gone ? 0.8 : 1).strokeRect(x + 0.5, y + 0.5, LAYOUT.cardW, LAYOUT.cardH);
     if (selected) corners(h, x - 2, y - 2, LAYOUT.cardW + 5, LAYOUT.cardH + 5, 8, C.accent, 1);
 
-    card.name.setText(`[${i + 1}] ${so.def.name.toUpperCase()}`).setColor(hex(dead ? C.textDim : selected ? C.accent : C.text));
-    card.kia.setVisible(dead).setText('KILLED IN ACTION');
-    card.kiaSub.setVisible(dead).setText(`${so.def.role.toUpperCase()}   //   T+${clock(so.diedAt)}`);
-    card.role.setVisible(!dead).setText(so.def.role.toUpperCase());
-    for (const t of [card.hpLabel, card.hp, card.skill, card.skillVal]) t.setVisible(!dead);
-    if (dead) { card.status.setText('KIA').setColor(hex(C.danger)); return; }
+    card.name.setText(`[${i + 1}] ${so.def.name.toUpperCase()}`).setColor(hex(gone ? C.textDim : selected ? C.accent : C.text));
+    card.big.setVisible(gone).setText(so.extracted ? 'EXTRACTED' : 'KILLED IN ACTION').setColor(hex(accent));
+    card.sub.setVisible(gone).setText(so.extracted ? `${so.def.role.toUpperCase()}   //   SAFE` : `${so.def.role.toUpperCase()}   //   T+${clock(so.diedAt)}`).setColor(hex(accent));
+    card.role.setVisible(!gone).setText(`${so.def.role.toUpperCase()}${upgradeTags(so.upgrades)}`);
+    for (const t of [card.hpLabel, card.hp, card.skill, card.skillVal]) t.setVisible(!gone);
+    if (gone) { card.status.setText(so.extracted ? 'EXFIL' : 'KIA').setColor(hex(accent)); return; }
 
     let status = 'STANDBY', statusColor = C.textDim;
-    if (so.job && !so.moving) { status = `BUILDING ${Math.floor((so.job.progress / so.job.time) * 100)}%`; statusColor = C.accent; }
+    if (so.opening > 0) { status = `OPENING CRATE ${Math.floor((so.opening / AIRDROP.openTime) * 100)}%`; statusColor = C.accent; }
+    else if (so.job && !so.moving) { status = `BUILDING ${Math.floor((so.job.progress / so.job.time) * 100)}%`; statusColor = C.accent; }
     else if (so.job) { status = 'EN ROUTE TO BUILD'; statusColor = C.accent; }
     else if (so.moving) status = 'MOVING';
     else if (so.threatCover === 'none') { status = 'FLANKED'; statusColor = C.danger; }
@@ -598,7 +629,7 @@ export class Renderer {
     else if (so.aim && so.leanTarget) status = 'ENGAGING';
     card.status.setText(status).setColor(hex(statusColor));
 
-    const frac = so.hp / so.def.maxHp;
+    const frac = so.hp / so.maxHp;
     card.hpLabel.setText('HP');
     segments(h, x + 32, y + 43, LAYOUT.cardW - 80, 8, 16, frac, frac > 0.35 ? C.friendly : C.danger);
     card.hp.setText(String(Math.ceil(so.hp))).setColor(hex(frac > 0.35 ? C.text : C.danger));
@@ -618,6 +649,11 @@ export class Renderer {
 }
 
 // ───────────────────────────── drawing helpers ─────────────────────────────
+
+function upgradeTags(u: Partial<Record<UpgradeKind, number>>) {
+  const tags = (['weapon', 'armour', 'optics'] as UpgradeKind[]).filter((k) => u[k]).map((k) => `${UPGRADES[k].short}${u[k]}`);
+  return tags.length ? `   ${tags.join(' ')}` : '';
+}
 
 function diamond(x: number, y: number, d: number) {
   return [{ x, y: y - d }, { x: x + d, y }, { x, y: y + d }, { x: x - d, y }];

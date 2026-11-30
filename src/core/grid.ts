@@ -19,7 +19,7 @@ export interface Point { x: number; y: number }
 const CHAR_TO_TILE: Record<string, TileType> = {
   '.': 'ground', '_': 'floor', '#': 'wall', 'W': 'window', 'D': 'door',
   'C': 'crate', 'T': 'desk', 'B': 'sandbags', 'L': 'lowwall', 'V': 'vehicle',
-  'P': 'floor', '1': 'ground', '2': 'ground', '3': 'ground', '4': 'ground',
+  'P': 'floor', 'X': 'ground', '1': 'ground', '2': 'ground', '3': 'ground', '4': 'ground',
 };
 
 const WALKABLE = new Set<TileType>(['ground', 'floor', 'door', 'broken']);
@@ -37,6 +37,8 @@ export class Grid {
   private readonly underlay: TileType[][];
   readonly zones = new Map<string, Point[]>();
   readonly starts: Point[] = [];
+  /** Extraction landing zone tiles (X). */
+  readonly lz: Point[] = [];
   /** Remaining health of every destructible structure (window, boarded window, sandbags), keyed by tile index. */
   private readonly hp = new Map<number, number>();
   /** Bumped whenever a tile changes, so the renderer knows to redraw. */
@@ -56,6 +58,7 @@ export class Grid {
           this.zones.get(ch)!.push({ x, y });
         }
         if (ch === 'P') this.starts.push({ x, y });
+        if (ch === 'X') this.lz.push({ x, y });
         return t;
       });
     });
@@ -81,6 +84,12 @@ export class Grid {
   inBounds(x: number, y: number) { return x >= 0 && y >= 0 && x < this.width && y < this.height; }
   get(x: number, y: number): TileType { return this.inBounds(x, y) ? this.tiles[y][x] : 'wall'; }
   isIndoors(x: number, y: number) { return this.inBounds(x, y) && this.underlay[y][x] === 'floor'; }
+  isLz(x: number, y: number) { return this.lz.some((p) => p.x === x && p.y === y); }
+  /** Pixel centre of the landing zone. */
+  lzCenter(): Point {
+    const n = this.lz.length || 1;
+    return { x: (this.lz.reduce((a, p) => a + p.x, 0) / n + 0.5) * TILE, y: (this.lz.reduce((a, p) => a + p.y, 0) / n + 0.5) * TILE };
+  }
 
   /** Can a unit walk through this tile? Enemies may also path through destructible structures (they smash them). */
   isWalkable(x: number, y: number, mode: MoveMode = 'soldier') {
@@ -288,15 +297,15 @@ export class Grid {
     return best;
   }
 
-  /** Full tile path for a soldier from `from` to `to` (excluding `from`), or null if unreachable. */
-  findPath(from: Point, to: Point): Point[] | null {
-    if (!this.isWalkable(to.x, to.y)) return null;
-    const field = this.distanceField([to], 'soldier');
+  /** Full tile path from `from` to `to` (excluding `from`), or null if unreachable. */
+  findPath(from: Point, to: Point, mode: MoveMode = 'soldier'): Point[] | null {
+    if (!this.isWalkable(to.x, to.y, mode)) return null;
+    const field = this.distanceField([to], mode);
     if (field[from.y * this.width + from.x] === Infinity) return null;
     const path: Point[] = [];
     let cur = from;
     while (cur.x !== to.x || cur.y !== to.y) {
-      const n = this.nextStep(field, cur, 'soldier');
+      const n = this.nextStep(field, cur, mode);
       if (!n) break;
       path.push(n);
       cur = n;

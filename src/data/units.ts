@@ -1,7 +1,7 @@
 // UNIT & ENEMY DEFINITIONS
 // All balance numbers live here. Distances are in tiles, times in seconds.
 
-export type SkillKind = 'grenade' | 'overdrive' | 'piercing' | 'heal';
+export type SkillKind = 'grenade' | 'overdrive' | 'piercing' | 'heal' | 'claymore' | 'flashbang' | 'flare' | 'airdrop';
 
 export interface SkillDef {
   kind: SkillKind;
@@ -9,6 +9,8 @@ export interface SkillDef {
   description: string;
   cooldown: number;
   targeted: boolean; // needs the player to click a target point
+  /** Can the soldier's AI use this skill on their own? (default true) */
+  autoable?: boolean;
   range?: number;
   radius?: number;
   damage?: number;
@@ -22,6 +24,8 @@ export interface SoldierDef {
   role: string;
   /** Short code shown on the unit's map marker. */
   code: string;
+  /** One line of background, shown on the squad screen. */
+  bio: string;
   maxHp: number;
   speed: number; // tiles per second
   range: number;
@@ -29,6 +33,11 @@ export interface SoldierDef {
   fireInterval: number;
   accuracy: number; // 0..1 base chance to hit
   skill: SkillDef;
+  /** Passive traits. */
+  visionBonus?: number; // extra tiles of sight beyond the usual
+  buildSpeed?: number; // fortification work speed multiplier
+  fortifyDiscount?: number; // supplies saved per fortification
+  trait?: string; // shown on the squad screen
 }
 
 export interface EnemyDef {
@@ -45,9 +54,11 @@ export interface EnemyDef {
   score: number;
 }
 
-export const SQUAD: SoldierDef[] = [
+/** Everyone available for selection. Pick up to SQUAD_SIZE on the mission setup screen. */
+export const ROSTER: SoldierDef[] = [
   {
     id: 'rifleman', name: 'Hale', role: 'Rifleman', code: 'RFL',
+    bio: 'Twelve years in. Steady, dependable, never first to panic.',
     maxHp: 100, speed: 3.2, range: 9, damage: 18, fireInterval: 0.5, accuracy: 0.8,
     skill: {
       kind: 'grenade', name: 'Frag Grenade', targeted: true,
@@ -57,6 +68,7 @@ export const SQUAD: SoldierDef[] = [
   },
   {
     id: 'gunner', name: 'Brick', role: 'Machine Gunner', code: 'MG',
+    bio: 'Carries the gun nobody else wants to carry. Likes it that way.',
     maxHp: 140, speed: 2.4, range: 8, damage: 9, fireInterval: 0.14, accuracy: 0.5,
     skill: {
       kind: 'overdrive', name: 'Suppressing Fire', targeted: false,
@@ -66,6 +78,7 @@ export const SQUAD: SoldierDef[] = [
   },
   {
     id: 'sniper', name: 'Vega', role: 'Sniper', code: 'SNP',
+    bio: 'Patient to a fault. Counts shots, not kills.',
     maxHp: 70, speed: 3.0, range: 14, damage: 65, fireInterval: 1.6, accuracy: 0.95,
     skill: {
       kind: 'piercing', name: 'Piercing Round', targeted: true,
@@ -75,14 +88,62 @@ export const SQUAD: SoldierDef[] = [
   },
   {
     id: 'medic', name: 'Doc', role: 'Medic', code: 'MED',
+    bio: 'Former paramedic. Never stops talking while working.',
     maxHp: 90, speed: 3.4, range: 7, damage: 12, fireInterval: 0.6, accuracy: 0.7,
     skill: {
       kind: 'heal', name: 'Patch Up', targeted: false,
-      description: 'Heal every soldier close to the medic (including the medic).',
+      description: 'Heal every soldier close to the medic, including the medic.',
       cooldown: 15, radius: 3.5, amount: 45,
     },
   },
+  {
+    id: 'engineer', name: 'Kowalski', role: 'Combat Engineer', code: 'ENG',
+    bio: 'Can make a wall out of anything. Has done, more than once.',
+    maxHp: 110, speed: 3.0, range: 7, damage: 14, fireInterval: 0.55, accuracy: 0.7,
+    buildSpeed: 2, fortifyDiscount: 1, trait: 'Builds twice as fast, and fortifications cost 1 less.',
+    skill: {
+      kind: 'claymore', name: 'Claymore', targeted: true,
+      description: 'Plant a mine that blows when an enemy walks past it.',
+      cooldown: 14, range: 5, radius: 2, damage: 100,
+    },
+  },
+  {
+    id: 'breacher', name: 'Ortiz', role: 'Breacher', code: 'BRC',
+    bio: 'First through every door. Shotgun, no subtlety.',
+    maxHp: 130, speed: 3.3, range: 4.5, damage: 30, fireInterval: 0.85, accuracy: 0.9,
+    trait: 'Shotgun: short range, heavy damage.',
+    skill: {
+      kind: 'flashbang', name: 'Flashbang', targeted: true,
+      description: 'Stun every enemy in the blast. They can\'t move or fight for a few seconds.',
+      cooldown: 14, range: 6, radius: 2.5, duration: 3.5,
+    },
+  },
+  {
+    id: 'scout', name: 'Reyes', role: 'Scout', code: 'SCT',
+    bio: 'Quietest person in any room. Sees everything twice.',
+    maxHp: 85, speed: 4.2, range: 9, damage: 15, fireInterval: 0.45, accuracy: 0.8,
+    visionBonus: 5, trait: 'Fast, and sees 5 tiles further through the fog.',
+    skill: {
+      kind: 'flare', name: 'Recon Flare', targeted: true,
+      description: 'Fire a flare that lights up an area through the fog of war.',
+      cooldown: 12, range: 14, radius: 6, duration: 10,
+    },
+  },
+  {
+    id: 'radio', name: 'Sparks', role: 'Radio Operator', code: 'RTO',
+    bio: 'Knows every pilot by voice. They answer when Sparks calls.',
+    maxHp: 95, speed: 3.2, range: 8, damage: 15, fireInterval: 0.5, accuracy: 0.75,
+    trait: 'Can call in extra airdrops.',
+    skill: {
+      kind: 'airdrop', name: 'Call Supply Drop', targeted: true, autoable: false,
+      description: 'Call an extra airdrop onto open ground. It lands a few seconds later.',
+      cooldown: 60, range: 40,
+    },
+  },
 ];
+
+export const SQUAD_SIZE = 4;
+export const DEFAULT_SQUAD = ['rifleman', 'gunner', 'sniper', 'medic'];
 
 export const ENEMIES: Record<string, EnemyDef> = {
   rusher: {
@@ -139,6 +200,10 @@ export const AUTO_SKILL = {
   healBelowFraction: 0.5,
   /** ...or this much health missing in total across everyone nearby. */
   healMissingTotal: 70,
+  /** Flashbang: this many enemies in the blast, or any melee enemy right next to a soldier. */
+  flashMinEnemies: 3,
+  /** Claymore: plant one when an attacker comes within this many tiles. */
+  claymoreTriggerTiles: 7,
 };
 
 // FOG OF WAR: each soldier sees this many tiles further than their weapon reaches.
@@ -155,6 +220,41 @@ export const GUNMAN_ADVANCE_TIME = 1.6;
 export const TIME_BETWEEN_WAVES = 10;
 export const HEAL_BETWEEN_WAVES = 20;
 
+// AIRDROPS: supply crates parachute onto open ground outside. A soldier must stand on one
+// to open it, and whoever opens it gets the reward.
+export const AIRDROP = {
+  fallTime: 3, // seconds from "inbound" to landing
+  openTime: 1.2, // seconds a soldier must stand on it
+  lifetime: 120, // seconds before an unopened crate is lost
+  minDistanceFromEntry: 5, // tiles: crates never land right on an enemy entry
+  firstAfterWave: 1, // one drop each break between waves, starting after this wave
+};
+
+export type UpgradeKind = 'weapon' | 'armour' | 'optics' | 'medkit' | 'supplies' | 'ammo';
+
+export const UPGRADES: Record<UpgradeKind, { name: string; short: string; weight: number; description: string; max?: number }> = {
+  weapon: { name: 'WEAPON UPGRADE', short: 'WPN', weight: 3, max: 3, description: '+25% damage for the soldier who opens it' },
+  armour: { name: 'BODY ARMOUR', short: 'ARM', weight: 3, max: 3, description: '+30 max HP (and healed) for the soldier who opens it' },
+  optics: { name: 'OPTICS', short: 'OPT', weight: 2, max: 2, description: '+2 range and better accuracy for the soldier who opens it' },
+  medkit: { name: 'MEDICAL KIT', short: 'MED', weight: 2, description: 'Fully heals every soldier in the squad' },
+  supplies: { name: 'BUILDING SUPPLIES', short: 'SUP', weight: 3, description: '+6 supplies for fortifications' },
+  ammo: { name: 'AMMO & CHARGES', short: 'AMO', weight: 2, description: 'Every soldier\'s skill is ready again' },
+};
+
+// EXTRACTION: after the map's last wave, a helicopter is sent to the landing zone (X tiles).
+export const EXTRACTION = {
+  chopperEta: 45, // seconds until it lands
+  groundTime: 30, // seconds it waits on the ground before leaving
+  trickleInterval: 3.5, // a fresh enemy arrives this often while you're extracting
+};
+
+// DIGGING IN: from this wave on, some gunmen head for the landing zone instead of the squad,
+// take cover there and wait. They don't count towards clearing a wave, so they build up.
+export const DIG_IN = {
+  fromWave: 3,
+  radius: 7, // tiles from the landing zone they may dig in
+};
+
 export type WaveKind = 'MIXED' | 'ASSAULT' | 'FIREFIGHT' | 'HEAVY' | 'ALL SIDES';
 
 export interface WavePlan {
@@ -163,6 +263,8 @@ export interface WavePlan {
   /** Entry zone ids ('1'-'4') the wave will come from. */
   zones: string[];
   types: string[];
+  /** How many of the gunmen will dig in near the landing zone instead of attacking. */
+  dugIn: number;
   hpScale: number;
   spawnInterval: number;
 }
@@ -198,6 +300,7 @@ export function planWave(n: number, zoneIds: string[]): WavePlan {
     kind,
     zones: shuffled.slice(0, Math.min(zoneCount, zoneIds.length)).sort(),
     types,
+    dugIn: n >= DIG_IN.fromWave ? Math.min(gunmen, 1 + Math.floor((n - DIG_IN.fromWave) / 2)) : 0,
     hpScale: 1 + (n - 1) * 0.08,
     spawnInterval: Math.max(0.25, 0.9 - n * 0.04),
   };
