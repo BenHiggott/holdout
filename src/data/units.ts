@@ -20,7 +20,8 @@ export interface SoldierDef {
   id: string;
   name: string;
   role: string;
-  color: number;
+  /** Short code shown on the unit's map marker. */
+  code: string;
   maxHp: number;
   speed: number; // tiles per second
   range: number;
@@ -33,7 +34,6 @@ export interface SoldierDef {
 export interface EnemyDef {
   id: string;
   name: string;
-  color: number;
   radius: number; // in tiles, for drawing / hit size
   maxHp: number;
   speed: number;
@@ -47,8 +47,8 @@ export interface EnemyDef {
 
 export const SQUAD: SoldierDef[] = [
   {
-    id: 'rifleman', name: 'Hale', role: 'Rifleman', color: 0x4fa3ff,
-    maxHp: 100, speed: 3.2, range: 8, damage: 18, fireInterval: 0.5, accuracy: 0.8,
+    id: 'rifleman', name: 'Hale', role: 'Rifleman', code: 'RFL',
+    maxHp: 100, speed: 3.2, range: 9, damage: 18, fireInterval: 0.5, accuracy: 0.8,
     skill: {
       kind: 'grenade', name: 'Frag Grenade', targeted: true,
       description: 'Throw a grenade that damages every enemy in the blast.',
@@ -56,8 +56,8 @@ export const SQUAD: SoldierDef[] = [
     },
   },
   {
-    id: 'gunner', name: 'Brick', role: 'Machine Gunner', color: 0xf2c14e,
-    maxHp: 140, speed: 2.4, range: 7, damage: 9, fireInterval: 0.14, accuracy: 0.5,
+    id: 'gunner', name: 'Brick', role: 'Machine Gunner', code: 'MG',
+    maxHp: 140, speed: 2.4, range: 8, damage: 9, fireInterval: 0.14, accuracy: 0.5,
     skill: {
       kind: 'overdrive', name: 'Suppressing Fire', targeted: false,
       description: 'Fire three times as fast for a few seconds.',
@@ -65,7 +65,7 @@ export const SQUAD: SoldierDef[] = [
     },
   },
   {
-    id: 'sniper', name: 'Vega', role: 'Sniper', color: 0xb57bff,
+    id: 'sniper', name: 'Vega', role: 'Sniper', code: 'SNP',
     maxHp: 70, speed: 3.0, range: 14, damage: 65, fireInterval: 1.6, accuracy: 0.95,
     skill: {
       kind: 'piercing', name: 'Piercing Round', targeted: true,
@@ -74,8 +74,8 @@ export const SQUAD: SoldierDef[] = [
     },
   },
   {
-    id: 'medic', name: 'Doc', role: 'Medic', color: 0x5fd38d,
-    maxHp: 90, speed: 3.4, range: 6, damage: 12, fireInterval: 0.6, accuracy: 0.7,
+    id: 'medic', name: 'Doc', role: 'Medic', code: 'MED',
+    maxHp: 90, speed: 3.4, range: 7, damage: 12, fireInterval: 0.6, accuracy: 0.7,
     skill: {
       kind: 'heal', name: 'Patch Up', targeted: false,
       description: 'Heal every soldier close to the medic (including the medic).',
@@ -85,37 +85,50 @@ export const SQUAD: SoldierDef[] = [
 ];
 
 export const ENEMIES: Record<string, EnemyDef> = {
-  runner: {
-    id: 'runner', name: 'Runner', color: 0xe0504a, radius: 0.28,
+  rusher: {
+    id: 'rusher', name: 'Rusher', radius: 0.28,
     maxHp: 30, speed: 2.6, damage: 9, attackInterval: 0.8, attackRange: 0.75,
     accuracy: 1, ranged: false, score: 10,
   },
-  shooter: {
-    id: 'shooter', name: 'Shooter', color: 0xff9a3c, radius: 0.3,
-    maxHp: 45, speed: 1.8, damage: 8, attackInterval: 1.3, attackRange: 7,
-    accuracy: 0.5, ranged: true, score: 20,
+  gunman: {
+    id: 'gunman', name: 'Gunman', radius: 0.3,
+    maxHp: 45, speed: 1.8, damage: 9, attackInterval: 1.3, attackRange: 7,
+    accuracy: 0.55, ranged: true, score: 20,
   },
-  brute: {
-    id: 'brute', name: 'Brute', color: 0x9b2335, radius: 0.42,
+  heavy: {
+    id: 'heavy', name: 'Heavy', radius: 0.42,
     maxHp: 240, speed: 1.1, damage: 28, attackInterval: 1.2, attackRange: 0.9,
     accuracy: 1, ranged: false, score: 50,
   },
 };
 
-// Cover halves the chance of a ranged enemy hitting a soldier.
-export const COVER_HIT_MULTIPLIER = 0.5;
+// COVER: multiplies the attacker's chance to hit. Walls and doorframes are full cover;
+// windows (intact or broken) and crates are half cover. Applies to soldiers and enemies alike.
+export const COVER_HIT_MULTIPLIER = { full: 0.4, half: 0.65, none: 1 } as const;
+
+// WINDOWS: enemies smash through them if that's quicker than walking round to a door.
+export const WINDOW_HP = 60;
+/** How many extra tiles of walking an enemy will accept to avoid smashing a window. */
+export const WINDOW_BREACH_COST = 6;
+/** Climbing through a broken window is slower than walking. */
+export const VAULT_SPEED_MULTIPLIER = 0.45;
+
+/** Gunmen fire from one spot for this long, then push forward for ADVANCE_TIME before engaging again. */
+export const GUNMAN_HOLD_TIME = 5;
+export const GUNMAN_ADVANCE_TIME = 1.6;
+
 export const TIME_BETWEEN_WAVES = 10;
 export const HEAL_BETWEEN_WAVES = 20;
 
 /** Which enemies make up wave n (1-based), and how tough they are. */
 export function waveComposition(n: number): { types: string[]; hpScale: number; spawnInterval: number } {
   const types: string[] = [];
-  const runners = 4 + n * 2;
-  const shooters = Math.floor((n - 1) * 1.5);
-  const brutes = Math.floor(n / 3);
-  for (let i = 0; i < runners; i++) types.push('runner');
-  for (let i = 0; i < shooters; i++) types.push('shooter');
-  for (let i = 0; i < brutes; i++) types.push('brute');
+  const rushers = 2 + n;
+  const gunmen = 2 + n;
+  const heavies = Math.floor(n / 3);
+  for (let i = 0; i < rushers; i++) types.push('rusher');
+  for (let i = 0; i < gunmen; i++) types.push('gunman');
+  for (let i = 0; i < heavies; i++) types.push('heavy');
   // shuffle so the wave arrives mixed
   for (let i = types.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));

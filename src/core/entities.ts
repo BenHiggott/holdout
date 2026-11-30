@@ -1,5 +1,5 @@
 import type { EnemyDef, SoldierDef } from '../data/units';
-import type { Point } from './grid';
+import type { Cover, Point } from './grid';
 
 export class Soldier {
   hp: number;
@@ -12,6 +12,11 @@ export class Soldier {
   overdrive = 0;
   aim: Point | null = null; // where the soldier last aimed, for drawing facing
   hurtFlash = 0;
+  /** Where the soldier is leaning out to fire from (drawn as a small step out of cover). */
+  leanTarget: Point | null = null;
+  lean: Point = { x: 0, y: 0 }; // current drawn offset, eases towards leanTarget
+  /** Best cover against the enemies currently able to shoot this soldier; null if nobody can. */
+  threatCover: Cover | null = null;
 
   constructor(public def: SoldierDef, pos: Point, tile: Point) {
     this.hp = def.maxHp;
@@ -32,6 +37,11 @@ export class Enemy {
   maxHp: number;
   attackTimer = 0;
   hitFlash = 0;
+  /** Window tile this enemy is currently smashing, if any. */
+  breaching: Point | null = null;
+  /** Ranged enemies: seconds spent firing from the current spot, and time left pushing forward. */
+  engagedTime = 0;
+  advancing = 0;
 
   constructor(public def: EnemyDef, public x: number, public y: number, hpScale: number) {
     this.maxHp = Math.round(def.maxHp * hpScale);
@@ -42,5 +52,6 @@ export class Enemy {
   get alive() { return this.hp > 0; }
 }
 
-export interface Tracer { x1: number; y1: number; x2: number; y2: number; color: number; life: number; maxLife: number; width: number }
-export interface Blast { x: number; y: number; radius: number; color: number; life: number; maxLife: number }
+export interface Tracer { x1: number; y1: number; x2: number; y2: number; hostile: boolean; life: number; maxLife: number; width: number }
+export interface Blast { x: number; y: number; radius: number; kind: 'explosion' | 'heal' | 'breach'; life: number; maxLife: number }
+export interface LogLine { time: number; text: string; level: 'info' | 'warn' | 'alert' }

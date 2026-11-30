@@ -1,8 +1,13 @@
 // The level as a grid of tiles: what each tile is, line of sight, cover and pathfinding.
 
+import { WINDOW_BREACH_COST, WINDOW_HP } from '../data/units';
+
 export const TILE = 32;
 
-export type TileType = 'ground' | 'floor' | 'wall' | 'window' | 'door' | 'crate';
+export type TileType = 'ground' | 'floor' | 'wall' | 'window' | 'broken' | 'door' | 'crate';
+export type Cover = 'full' | 'half' | 'none';
+/** Soldiers can't pass intact windows; enemies can, by smashing them first. */
+export type MoveMode = 'soldier' | 'enemy';
 
 export interface Point { x: number; y: number }
 
@@ -11,12 +16,16 @@ const CHAR_TO_TILE: Record<string, TileType> = {
   'D': 'door', 'C': 'crate', 'S': 'ground', 'P': 'floor',
 };
 
+const ORTHO = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+
 export class Grid {
   readonly width: number;
   readonly height: number;
   readonly tiles: TileType[][];
   readonly spawns: Point[] = [];
   readonly starts: Point[] = [];
+  /** Remaining health of each intact window, keyed by tile index. */
+  readonly windowHp = new Map<number, number>();
 
   constructor(rows: string[]) {
     this.height = rows.length;
@@ -28,6 +37,7 @@ export class Grid {
         if (!t) throw new Error(`Unknown map character '${ch}' at ${x},${y}`);
         if (ch === 'S') this.spawns.push({ x, y });
         if (ch === 'P') this.starts.push({ x, y });
+        if (t === 'window') this.windowHp.set(y * this.width + x, WINDOW_HP);
         return t;
       });
     });
@@ -36,14 +46,20 @@ export class Grid {
   inBounds(x: number, y: number) { return x >= 0 && y >= 0 && x < this.width && y < this.height; }
   get(x: number, y: number): TileType { return this.inBounds(x, y) ? this.tiles[y][x] : 'wall'; }
 
-  isWalkable(x: number, y: number) {
+  /** Can a unit walk through this tile? Enemies may also path through intact windows (they smash them). */
+  isWalkable(x: number, y: number, mode: MoveMode = 'soldier') {
     const t = this.get(x, y);
-    return t === 'ground' || t === 'floor' || t === 'door';
+    if (t === 'ground' || t === 'floor' || t === 'door' || t === 'broken') return true;
+    return mode === 'enemy' && t === 'window';
   }
+
   blocksSight(x: number, y: number) { return this.get(x, y) === 'wall'; }
-  givesCover(x: number, y: number) {
+
+  coverOf(x: number, y: number): Cover {
     const t = this.get(x, y);
-    return t === 'wall' || t === 'window' || t === 'crate';
+    if (t === 'wall') return 'full';
+    if (t === 'window' || t === 'broken' || t === 'crate') return 'half';
+    return 'none';
   }
 
   /** Tile coordinate containing a pixel position. */
@@ -51,50 +67,131 @@ export class Grid {
   /** Pixel centre of a tile. */
   center(t: Point): Point { return { x: t.x * TILE + TILE / 2, y: t.y * TILE + TILE / 2 }; }
 
-  /** True if nothing blocks sight between two pixel positions. */
-  hasLineOfSight(a: Point, b: Point): boolean {
-    return this.firstBlockedPoint(a, b) === null;
+  /** Map grid reference for a tile, e.g. "M04". Columns A..Z then AA, AB... */
+  gridRef(t: Point): string {
+    const col = t.x < 26 ? String.fromCharCode(65 + t.x) : 'A' + String.fromCharCode(65 + t.x - 26);
+    return col + String(t.y + 1).padStart(2, '0');
   }
 
-  /** Walks the line from a to b; returns the pixel point where a wall is hit, or null if clear. */
+  // ───────────────────────────── windows ─────────────────────────────
+
+  /** Damage an intact window. Returns true if this blow broke it. */
+  damageWindow(t: Point, amount: number): boolean {
+    const key = t.y * this.width + t.x;
+    const hp = this.windowHp.get(key);
+    if (hp === undefined) return false;
+    if (hp - amount > 0) { this.windowHp.set(key, hp - amount); return false; }
+    this.windowHp.delete(key);
+    this.tiles[t.y][t.x] = 'broken';
+    return true;
+  }
+
+  windowHealth(t: Point): number { return (this.windowHp.get(t.y * this.width + t.x) ?? 0) / WINDOW_HP; }
+
+  // ───────────────────────────── sight & cover ─────────────────────────────
+
+  /** First pixel point where the line a→b enters a wall, or null if the line is clear. */
   firstBlockedPoint(a: Point, b: Point): Point | null {
+    // Walk every tile the line passes through (Amanatides & Woo grid traversal).
+    let tx = Math.floor(a.x / TILE), ty = Math.floor(a.y / TILE);
+    const ex = Math.floor(b.x / TILE), ey = Math.floor(b.y / TILE);
     const dx = b.x - a.x, dy = b.y - a.y;
-    const dist = Math.hypot(dx, dy);
-    const steps = Math.ceil(dist / 4);
-    for (let i = 1; i < steps; i++) {
-      const px = a.x + (dx * i) / steps, py = a.y + (dy * i) / steps;
-      if (this.blocksSight(Math.floor(px / TILE), Math.floor(py / TILE))) return { x: px, y: py };
+    const stepX = Math.sign(dx), stepY = Math.sign(dy);
+    const tDeltaX = stepX ? Math.abs(TILE / dx) : Infinity;
+    const tDeltaY = stepY ? Math.abs(TILE / dy) : Infinity;
+    let tMaxX = stepX > 0 ? ((tx + 1) * TILE - a.x) / dx : stepX < 0 ? (tx * TILE - a.x) / dx : Infinity;
+    let tMaxY = stepY > 0 ? ((ty + 1) * TILE - a.y) / dy : stepY < 0 ? (ty * TILE - a.y) / dy : Infinity;
+    let t = 0;
+    for (let guard = 0; guard < 400; guard++) {
+      if (tx === ex && ty === ey) return null;
+      if (tMaxX < tMaxY) { t = tMaxX; tMaxX += tDeltaX; tx += stepX; }
+      else { t = tMaxY; tMaxY += tDeltaY; ty += stepY; }
+      if (t > 1) return null;
+      if (tx === ex && ty === ey) return null; // the target's own tile never blocks
+      if (this.blocksSight(tx, ty)) return { x: a.x + dx * t, y: a.y + dy * t };
     }
     return null;
   }
 
+  hasLineOfSight(a: Point, b: Point): boolean { return this.firstBlockedPoint(a, b) === null; }
+
   /**
-   * Is a unit standing at `at` protected by cover from an attacker at `from`?
-   * Cover counts when a wall, window or crate sits next to the unit on the side facing the attacker.
+   * Points a unit standing at `p` can shoot from: its own position, plus half a tile out to each
+   * open side. This is "leaning out" of cover: a soldier tucked into a doorway can fire down a
+   * corridor while the doorframe still protects them.
    */
-  isInCover(at: Point, from: Point): boolean {
-    const t = this.tileAt(at.x, at.y);
-    const ax = from.x - at.x, ay = from.y - at.y;
-    const len = Math.hypot(ax, ay) || 1;
-    for (let oy = -1; oy <= 1; oy++) {
-      for (let ox = -1; ox <= 1; ox++) {
-        if (!ox && !oy) continue;
-        if (!this.givesCover(t.x + ox, t.y + oy)) continue;
-        const dot = (ox * ax + oy * ay) / (Math.hypot(ox, oy) * len);
-        if (dot > 0.7) return true;
-      }
+  leanPoints(p: Point): Point[] {
+    const t = this.tileAt(p.x, p.y);
+    const pts = [p];
+    for (const [ox, oy] of ORTHO) {
+      if (this.isWalkable(t.x + ox, t.y + oy)) pts.push({ x: p.x + ox * TILE * 0.6, y: p.y + oy * TILE * 0.6 });
     }
-    return false;
+    return pts;
   }
 
   /**
-   * Distance (in tiles) from every walkable tile to the nearest source tile.
+   * Can a unit at `shooter` (who may lean out) see a target at `target`?
+   * Returns the point the shot is fired from, or null if there is no line of fire.
+   */
+  lineOfFire(shooter: Point, target: Point): Point | null {
+    for (const p of this.leanPoints(shooter)) if (this.hasLineOfSight(p, target)) return p;
+    return null;
+  }
+
+  /**
+   * How well is a unit at `at` protected from an attacker at `from`?
+   * Cover counts when a wall (full) or window/crate (half) is next to the unit on the side facing the attacker.
+   */
+  coverFrom(at: Point, from: Point): Cover {
+    // Only walls/objects directly beside the unit count (not diagonal ones), and only on the side
+    // the attacker is shooting from (within 60 degrees of straight on).
+    const t = this.tileAt(at.x, at.y);
+    const ax = from.x - at.x, ay = from.y - at.y;
+    const len = Math.hypot(ax, ay) || 1;
+    let best: Cover = 'none';
+    for (const [ox, oy] of ORTHO) {
+      const c = this.coverOf(t.x + ox, t.y + oy);
+      if (c === 'none' || (ox * ax + oy * ay) / len < 0.5) continue;
+      if (c === 'full') return 'full';
+      best = 'half';
+    }
+    return best;
+  }
+
+  /** Cover on each of the four sides of a tile, for drawing shield markers (order: E, W, S, N). */
+  coverAround(t: Point): Cover[] {
+    return ORTHO.map(([ox, oy]) => this.coverOf(t.x + ox, t.y + oy));
+  }
+
+  // ───────────────────────────── pathfinding ─────────────────────────────
+
+  /** Extra cost of stepping into a tile, so enemies prefer doors but will smash a window if it's much quicker. */
+  private enterCost(x: number, y: number): number {
+    const t = this.get(x, y);
+    if (t === 'window') return WINDOW_BREACH_COST;
+    if (t === 'broken') return 1;
+    return 0;
+  }
+
+  private canStep(cx: number, cy: number, ox: number, oy: number, mode: MoveMode) {
+    const nx = cx + ox, ny = cy + oy;
+    if (!this.isWalkable(nx, ny, mode)) return false;
+    if (ox && oy) {
+      // Diagonal: no cutting corners, and no climbing through windows at an angle.
+      if (!this.isWalkable(cx + ox, cy, mode) || !this.isWalkable(cx, cy + oy, mode)) return false;
+      const slow = (t: TileType) => t === 'window' || t === 'broken';
+      if (slow(this.get(nx, ny)) || slow(this.get(cx, cy))) return false;
+    }
+    return true;
+  }
+
+  /**
+   * Cost to travel from every tile to the nearest source tile.
    * Enemies walk "downhill" on this to reach the squad; soldiers use it to walk to an ordered tile.
    */
-  distanceField(sources: Point[]): Float32Array {
+  distanceField(sources: Point[], mode: MoveMode): Float32Array {
     const W = this.width, H = this.height;
     const dist = new Float32Array(W * H).fill(Infinity);
-    // Small grid, so a simple Dijkstra with a sorted open list is plenty fast.
     const open: number[] = [];
     for (const s of sources) {
       if (!this.inBounds(s.x, s.y)) continue;
@@ -109,12 +206,12 @@ export class Grid {
       open[bi] = open[open.length - 1];
       open.pop();
       const cx = cur % W, cy = (cur / W) | 0;
+      // A unit on the neighbour tile would step *into* cur, so cur's entry cost applies.
+      const extra = this.enterCost(cx, cy);
       for (const [ox, oy, cost] of DIRS) {
+        if (!this.canStep(cx, cy, ox, oy, mode)) continue;
         const nx = cx + ox, ny = cy + oy;
-        if (!this.isWalkable(nx, ny)) continue;
-        // no cutting corners diagonally past walls
-        if (ox && oy && (!this.isWalkable(cx + ox, cy) || !this.isWalkable(cx, cy + oy))) continue;
-        const nd = dist[cur] + cost;
+        const nd = dist[cur] + cost + extra;
         if (nd < dist[ny * W + nx]) {
           if (dist[ny * W + nx] === Infinity) open.push(ny * W + nx);
           dist[ny * W + nx] = nd;
@@ -125,32 +222,30 @@ export class Grid {
   }
 
   /** The neighbouring tile that is closest to the field's source (one step downhill). */
-  nextStep(field: Float32Array, from: Point): Point | null {
+  nextStep(field: Float32Array, from: Point, mode: MoveMode): Point | null {
     const W = this.width;
     let best: Point | null = null;
     let bestD = field[from.y * W + from.x];
     for (let oy = -1; oy <= 1; oy++) {
       for (let ox = -1; ox <= 1; ox++) {
         if (!ox && !oy) continue;
-        const nx = from.x + ox, ny = from.y + oy;
-        if (!this.isWalkable(nx, ny)) continue;
-        if (ox && oy && (!this.isWalkable(from.x + ox, from.y) || !this.isWalkable(from.x, from.y + oy))) continue;
-        const d = field[ny * W + nx];
-        if (d < bestD) { bestD = d; best = { x: nx, y: ny }; }
+        if (!this.canStep(from.x, from.y, ox, oy, mode)) continue;
+        const d = field[(from.y + oy) * W + from.x + ox];
+        if (d < bestD) { bestD = d; best = { x: from.x + ox, y: from.y + oy }; }
       }
     }
     return best;
   }
 
-  /** Full tile path from `from` to `to` (excluding `from`), or null if unreachable. */
+  /** Full tile path for a soldier from `from` to `to` (excluding `from`), or null if unreachable. */
   findPath(from: Point, to: Point): Point[] | null {
     if (!this.isWalkable(to.x, to.y)) return null;
-    const field = this.distanceField([to]);
+    const field = this.distanceField([to], 'soldier');
     if (field[from.y * this.width + from.x] === Infinity) return null;
     const path: Point[] = [];
     let cur = from;
     while (cur.x !== to.x || cur.y !== to.y) {
-      const n = this.nextStep(field, cur);
+      const n = this.nextStep(field, cur, 'soldier');
       if (!n) break;
       path.push(n);
       cur = n;

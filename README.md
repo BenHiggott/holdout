@@ -17,7 +17,14 @@ Built with [Phaser 3](https://phaser.io) and TypeScript. It runs in the browser 
 | Start the next wave early | ENTER |
 | Restart after defeat | R or click |
 
-**Tactics:** walls block movement and line of sight. Windows and crates block movement but can be shot through, and a soldier standing next to one has **cover** that halves enemy hit chances from that side. Doors are the choke points. Soldiers don't shoot while moving.
+**Tactics**
+- Walls block movement and sight.
+- Windows and crates block movement, but you can see and shoot through them.
+- Soldiers **lean out** of cover to fire, so a soldier in a doorway can cover a corridor while the doorframe protects them.
+- Hover over a tile with a soldier selected to see its cover. A solid amber bar is **full cover** (walls). A broken bar is **half cover** (windows, crates).
+- A soldier being shot at shows their cover on their unit card. **FLANKED** means no cover from that side.
+- Enemies will **smash through windows** when that's quicker than walking round to a door. Broken windows stay open.
+- Soldiers don't shoot while moving.
 
 ## Running it yourself
 
@@ -37,5 +44,7 @@ npm run build    # produces a playable build in dist/
 | `src/data/units.ts` | Every soldier, enemy, skill and wave number used for balance. |
 | `src/core/grid.ts` | Tiles, line of sight, cover, pathfinding. |
 | `src/core/entities.ts` | Soldier and enemy state. |
-| `src/scenes/GameScene.ts` | The game itself: rules, controls, drawing, HUD. |
+| `src/scenes/GameScene.ts` | The game rules and controls. |
+| `src/ui/Renderer.ts` | Everything drawn on screen: map, units, effects, HUD. |
+| `src/ui/theme.ts` | Every colour and the font. Change the look here. |
 | `DESIGN.md` | The design vision and roadmap. |
