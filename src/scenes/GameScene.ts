@@ -5,7 +5,7 @@ import { MAPS, type MapDef } from '../data/map';
 import {
   COVER_HIT_MULTIPLIER, ENEMIES, FORTIFY, GUNMAN_ADVANCE_TIME, GUNMAN_HOLD_TIME, HEAL_BETWEEN_WAVES,
   LAST_KNOWN_FADE, MUZZLE_FLASH_REVEAL, SQUAD, START_SUPPLIES, SUPPLIES_PER_WAVE, TIME_BETWEEN_WAVES,
-  VAULT_SPEED_MULTIPLIER, VISION_BEYOND_RANGE, planWave, type WavePlan,
+  VAULT_SPEED_MULTIPLIER, VISION_BEYOND_RANGE, AUTO_SKILL, planWave, type WavePlan,
 } from '../data/units';
 import { Renderer, LAYOUT } from '../ui/Renderer';
 import { pad2 } from '../core/format';
@@ -15,10 +15,6 @@ export type Phase = 'setup' | 'wave' | 'intermission' | 'gameover';
 export type OrderMode = 'move' | 'skill' | 'fortify';
 
 const COVER_RANK: Record<Cover, number> = { none: 0, half: 1, full: 2 };
-
-// Chosen map and fog setting survive a restart.
-let currentMap = 0;
-let fogEnabled = true;
 
 export class GameScene extends Phaser.Scene {
   map!: MapDef;
@@ -50,7 +46,7 @@ export class GameScene extends Phaser.Scene {
   /** The setup briefing box closes once the player starts giving orders. */
   briefingOpen = true;
 
-  fog = fogEnabled;
+  fog = true;
   /** 1 where at least one soldier can currently see the tile. */
   visible!: Uint8Array;
   visVersion = 0;
@@ -65,7 +61,7 @@ export class GameScene extends Phaser.Scene {
   constructor() { super('Game'); }
 
   create() {
-    this.map = MAPS[currentMap];
+    this.map = MAPS[this.registry.get('mapIndex') ?? 0] ?? MAPS[0];
     this.grid = new Grid(this.map);
     this.soldiers = [];
     this.enemies = [];
@@ -83,13 +79,15 @@ export class GameScene extends Phaser.Scene {
     this.selected = 0;
     this.mode = 'move';
     this.briefingOpen = true;
-    this.fog = fogEnabled;
+    this.fog = this.registry.get('fog') ?? true;
     this.visible = new Uint8Array(this.grid.width * this.grid.height);
     this.lastCallout.clear();
 
     SQUAD.forEach((def, i) => {
       const tile = this.grid.starts[i] ?? this.grid.starts[0];
-      this.soldiers.push(new Soldier(def, this.grid.center(tile), tile));
+      const soldier = new Soldier(def, this.grid.center(tile), tile);
+      soldier.autoSkill = this.registry.get('autoSkills')?.[i] ?? true;
+      this.soldiers.push(soldier);
     });
     this.recomputeFlow();
     this.updateVisibility();
@@ -114,13 +112,14 @@ export class GameScene extends Phaser.Scene {
     kb.on('keydown-SPACE', () => this.togglePause());
     kb.on('keydown-Q', () => this.activateSkill());
     kb.on('keydown-B', () => this.toggleFortify());
+    kb.on('keydown-A', () => this.toggleAutoSkill());
     kb.on('keydown-ESC', () => this.cancelOrDeselect());
     kb.on('keydown-ENTER', () => this.startNextWave());
     kb.on('keydown-R', () => { if (this.phase === 'gameover') this.scene.restart(); });
-    kb.on('keydown-M', () => { if (this.phase === 'setup') { currentMap = (currentMap + 1) % MAPS.length; this.scene.restart(); } });
+    kb.on('keydown-M', () => { if (this.phase === 'setup' || this.phase === 'gameover') this.scene.start('Menu'); });
     kb.on('keydown-F', () => {
-      fogEnabled = !fogEnabled;
-      this.fog = fogEnabled;
+      this.fog = !this.fog;
+      this.registry.set('fog', this.fog);
       this.visVersion++;
       this.showHint(`FOG OF WAR ${this.fog ? 'ON' : 'OFF'}`);
     });
@@ -298,53 +297,108 @@ export class GameScene extends Phaser.Scene {
 
   // ───────────────────────────────────────── skills ─────────────────────────────────────────
 
+  /** Q / card click: fire the selected soldier's skill, or start aiming it if it needs a target. */
   private activateSkill() {
     const s = this.selectedSoldier;
     if (!s || this.phase === 'gameover') return;
     if (s.skillCooldown > 0) { this.showHint(`${s.def.skill.name.toUpperCase()} READY IN ${Math.ceil(s.skillCooldown)}S`); return; }
-    const skill = s.def.skill;
-    if (skill.targeted) { this.mode = this.mode === 'skill' ? 'move' : 'skill'; return; }
-
-    if (skill.kind === 'overdrive') {
-      s.overdrive = skill.duration!;
-      this.addLog(`${s.def.name.toUpperCase()}: SUPPRESSING FIRE!`);
-    } else if (skill.kind === 'heal') {
-      for (const o of this.soldiers) {
-        if (o.alive && Math.hypot(o.x - s.x, o.y - s.y) <= skill.radius! * TILE) {
-          o.hp = Math.min(o.def.maxHp, o.hp + skill.amount!);
-        }
-      }
-      this.blasts.push({ x: s.x, y: s.y, radius: skill.radius! * TILE, kind: 'heal', life: 0.6, maxLife: 0.6 });
-      this.addLog(`${s.def.name.toUpperCase()}: PATCHING YOU UP.`);
-    }
-    s.skillCooldown = skill.cooldown;
+    if (s.def.skill.targeted) { this.mode = this.mode === 'skill' ? 'move' : 'skill'; return; }
+    this.executeSkill(s);
   }
 
   private useTargetedSkill(target: Point) {
     const s = this.selectedSoldier;
     if (!s) { this.mode = 'move'; return; }
-    const skill = s.def.skill;
-    const d = Math.hypot(target.x - s.x, target.y - s.y);
+    if (this.executeSkill(s, target)) this.mode = 'move';
+  }
 
-    if (skill.kind === 'grenade') {
-      if (d > skill.range! * TILE) { this.showHint('OUT OF THROWING RANGE'); return; }
+  private toggleAutoSkill() {
+    const s = this.selectedSoldier;
+    if (!s) return;
+    s.autoSkill = !s.autoSkill;
+    this.showHint(`${s.def.name.toUpperCase()}: AUTO ${s.def.skill.name.toUpperCase()} ${s.autoSkill ? 'ON' : 'OFF'}`);
+  }
+
+  /** Perform a soldier's skill (from a player order or the soldier's own judgement). Returns false if it couldn't. */
+  private executeSkill(s: Soldier, target?: Point): boolean {
+    const skill = s.def.skill;
+    const name = s.def.name.toUpperCase();
+    if (s.skillCooldown > 0) return false;
+
+    if (skill.kind === 'overdrive') {
+      s.overdrive = skill.duration!;
+      this.addLog(`${name}: SUPPRESSING FIRE!`);
+    } else if (skill.kind === 'heal') {
+      for (const o of this.soldiers) {
+        if (o.alive && Math.hypot(o.x - s.x, o.y - s.y) <= skill.radius! * TILE) o.hp = Math.min(o.def.maxHp, o.hp + skill.amount!);
+      }
+      this.blasts.push({ x: s.x, y: s.y, radius: skill.radius! * TILE, kind: 'heal', life: 0.6, maxLife: 0.6 });
+      this.addLog(`${name}: PATCHING YOU UP.`);
+    } else if (skill.kind === 'grenade') {
+      if (!target) return false;
+      if (Math.hypot(target.x - s.x, target.y - s.y) > skill.range! * TILE) { this.showHint('OUT OF THROWING RANGE'); return false; }
       const r = skill.radius! * TILE;
       for (const e of this.enemies) {
         if (e.alive && Math.hypot(e.x - target.x, e.y - target.y) <= r + e.def.radius * TILE) this.damageEnemy(e, skill.damage!);
       }
       this.blasts.push({ x: target.x, y: target.y, radius: r, kind: 'explosion', life: 0.5, maxLife: 0.5 });
       this.cameras.main.shake(120, 0.004);
-      this.addLog(`${s.def.name.toUpperCase()}: FRAG OUT!`);
+      this.addLog(`${name}: FRAG OUT!`);
     } else if (skill.kind === 'piercing') {
+      if (!target) return false;
       const end = this.piercingEnd(s, target);
-      for (const e of this.enemies) {
-        if (e.alive && distToSegment(e, s, end) <= e.def.radius * TILE + 4) this.damageEnemy(e, skill.damage!);
-      }
+      for (const e of this.piercingHits(s, end)) this.damageEnemy(e, skill.damage!);
       this.tracers.push({ x1: s.x, y1: s.y, x2: end.x, y2: end.y, hostile: false, life: 0.4, maxLife: 0.4, width: 4 });
       s.aim = target;
+      this.addLog(`${name}: PIERCING ROUND, SEND IT.`);
     }
     s.skillCooldown = skill.cooldown;
-    this.mode = 'move';
+    return true;
+  }
+
+  private piercingHits(s: Point, end: Point) {
+    return this.enemies.filter((e) => e.alive && distToSegment(e, s, end) <= e.def.radius * TILE + 4);
+  }
+
+  /**
+   * Soldier AI for skills set to AUTO: use the skill when there's a worthwhile opportunity.
+   * Only enemies this soldier can actually see count. Thresholds live in AUTO_SKILL (units.ts).
+   */
+  private autoSkill(s: Soldier) {
+    if (!s.autoSkill || s.skillCooldown > 0 || s.moving || s.job || this.phase !== 'wave') return;
+    const skill = s.def.skill;
+    const reach = (skill.range ?? s.def.range) * TILE;
+    const seen = this.enemies.filter((e) => e.alive && dist(e, s) <= reach && this.grid.lineOfFire(s, e));
+    const isHeavy = (e: Enemy) => e.def.id === 'heavy';
+
+    if (skill.kind === 'overdrive') {
+      const inRange = seen.filter((e) => dist(e, s) <= s.def.range * TILE);
+      if (inRange.length >= AUTO_SKILL.suppressMinEnemies || inRange.some(isHeavy)) this.executeSkill(s);
+    } else if (skill.kind === 'piercing') {
+      // pick the shot line that passes through the most enemies (Heavies count double)
+      let best: { target: Enemy; score: number; hits: Enemy[] } | null = null;
+      for (const e of seen) {
+        const hits = this.piercingHits(s, this.piercingEnd(s, e));
+        const score = hits.length + hits.filter(isHeavy).length;
+        if (!best || score > best.score) best = { target: e, score, hits };
+      }
+      if (best && (best.hits.length >= AUTO_SKILL.pierceMinEnemies || best.hits.some(isHeavy))) this.executeSkill(s, best.target);
+    } else if (skill.kind === 'grenade') {
+      const r = skill.radius! * TILE;
+      let best: { at: Point; count: number } | null = null;
+      for (const e of seen) {
+        const near = this.enemies.filter((o) => o.alive && dist(o, e) <= r);
+        const at = { x: near.reduce((a, o) => a + o.x, 0) / near.length, y: near.reduce((a, o) => a + o.y, 0) / near.length };
+        const friendlyClose = this.soldiers.some((o) => o.alive && dist(o, at) <= r + TILE * AUTO_SKILL.grenadeSafetyTiles);
+        const count = this.enemies.filter((o) => o.alive && dist(o, at) <= r).length;
+        if (!friendlyClose && dist(at, s) <= reach && (!best || count > best.count)) best = { at, count };
+      }
+      if (best && best.count >= AUTO_SKILL.grenadeMinEnemies) this.executeSkill(s, best.at);
+    } else if (skill.kind === 'heal') {
+      const near = this.soldiers.filter((o) => o.alive && dist(o, s) <= skill.radius! * TILE);
+      const missing = near.reduce((a, o) => a + (o.def.maxHp - o.hp), 0);
+      if (near.some((o) => o.hp / o.def.maxHp < AUTO_SKILL.healBelowFraction) || missing >= AUTO_SKILL.healMissingTotal) this.executeSkill(s);
+    }
   }
 
   piercingEnd(s: Soldier, target: Point): Point {
@@ -503,6 +557,9 @@ export class GameScene extends Phaser.Scene {
 
     // building: no shooting while hands are full
     if (s.job) { s.leanTarget = null; this.workOnJob(s, dt); return; }
+
+    s.autoTimer -= dt;
+    if (s.autoTimer <= 0) { s.autoTimer = 0.25; this.autoSkill(s); }
 
     // nearest enemy we have a line of fire to (possibly by leaning out of cover)
     let target: Enemy | null = null;

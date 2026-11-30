@@ -65,7 +65,7 @@ export class Renderer {
     this.hud = scene.add.graphics().setDepth(20).setScrollFactor(0);
     this.status = this.text(10, 6, '', 13, C.text).setScrollFactor(0).setDepth(21);
     this.intel = this.text(10, 25, '', 12, C.accent).setScrollFactor(0).setDepth(21);
-    this.help = this.text(MAP_W - 10, 7, '1-4 SELECT   CLICK MOVE   RIGHT-CLICK DESELECT   Q SKILL   B FORTIFY   SPACE PAUSE   F FOG', 10, C.textDim)
+    this.help = this.text(MAP_W - 10, 7, '1-4 SELECT   CLICK MOVE   RIGHT-CLICK DESELECT   Q SKILL   A AUTO   B FORTIFY   SPACE PAUSE   F FOG', 10, C.textDim)
       .setOrigin(1, 0).setScrollFactor(0).setDepth(21);
 
     this.cards = s.soldiers.map((_, i) => {
@@ -541,13 +541,13 @@ export class Renderer {
     let edge = C.accent;
     if (s.phase === 'gameover') {
       const held = Math.max(0, s.wave - 1);
-      banner = `SQUAD LOST\n\nHELD ${pad2(held)} WAVE${held === 1 ? '' : 'S'}   ${s.kills} KILLS   SCORE ${s.score}\n\nCLICK OR PRESS R TO REDEPLOY`;
+      banner = `SQUAD LOST\n\nHELD ${pad2(held)} WAVE${held === 1 ? '' : 'S'}   ${s.kills} KILLS   SCORE ${s.score}\n\nR OR CLICK TO REDEPLOY   //   M MAP SELECT`;
       bannerY = TOP_H + MAP_H / 2;
       edge = C.danger;
     } else if (s.paused) {
       banner = 'PAUSED\nISSUE ORDERS, THEN PRESS SPACE TO RESUME';
     } else if (s.phase === 'setup' && s.briefingOpen) {
-      banner = `${s.map.name}\n${s.map.briefing}\nPOSITION YOUR SQUAD   //   B FORTIFY   //   M CHANGE MAP   //   ENTER BEGIN WAVE 01`;
+      banner = `${s.map.name}\n${s.map.briefing}\nPOSITION YOUR SQUAD   //   B FORTIFY   //   M BACK TO MAP SELECT   //   ENTER BEGIN WAVE 01`;
       bannerY = TOP_H + MAP_H - 62;
     }
     this.banner.setText(banner).setVisible(!!banner).setY(bannerY).setColor(hex(s.phase === 'gameover' ? C.danger : C.text));
@@ -604,7 +604,7 @@ export class Renderer {
     card.hp.setText(String(Math.ceil(so.hp))).setColor(hex(frac > 0.35 ? C.text : C.danger));
 
     const ready = so.skillCooldown <= 0;
-    card.skill.setText(`Q  ${so.def.skill.name.toUpperCase()}`).setColor(hex(ready ? C.text : C.textDim));
+    card.skill.setText(`Q  ${so.def.skill.name.toUpperCase()}${so.autoSkill ? '  · AUTO' : ''}`).setColor(hex(ready ? C.text : C.textDim));
     card.skillVal.setText(ready ? 'READY' : `${pad2(Math.ceil(so.skillCooldown))}S`).setColor(hex(ready ? C.accent : C.textDim));
     segments(h, x + 10, y + 74, LAYOUT.cardW - 20, 3, 24, ready ? 1 : 1 - so.skillCooldown / so.def.skill.cooldown, ready ? C.accent : C.friendlyDim);
   }

@@ -7,18 +7,21 @@ Built with [Phaser 3](https://phaser.io) and TypeScript. It runs in the browser 
 
 ## Playing
 
+The game opens on the **mission setup screen**. Pick a map, check your squad, set fog of war, and **Deploy**. Clicking a soldier there decides whether their skill starts on AUTO.
+
 | Action | Control |
 | --- | --- |
 | Select soldier | Click them, click their card, or press 1–4 |
 | Move selected soldier | Click a floor tile |
 | Use selected soldier's skill | Q, or click the selected soldier's card again |
+| Switch selected soldier's skill between AUTO and manual | A |
 | Fortify (sandbags, or board up a window) | B, then click a floor tile or a window |
 | Cancel a skill or fortify order, then deselect | Right-click or ESC (once cancels, twice deselects) |
 | Pause / resume (you can still give orders while paused) | SPACE |
 | Start the next wave now | ENTER |
-| Change map (before wave 1) | M |
+| Back to mission setup (before wave 1, or after defeat) | M |
 | Fog of war on / off | F |
-| Restart after defeat | R or click |
+| Redeploy on the same map after defeat | R or click |
 
 **Maps:** Blockhouse, Offices, Warehouse and Farmstead. Each has four named enemy entry zones.
 
@@ -40,6 +43,14 @@ Built with [Phaser 3](https://phaser.io) and TypeScript. It runs in the browser 
 - A soldier being shot at shows their cover on their unit card. **FLANKED** means no cover from that side.
 - Enemies will **smash through** windows, boards and sandbags when that's quicker than walking round. Broken windows stay open.
 - Soldiers don't shoot while moving or building.
+
+**Auto skills:** with AUTO on (the default), each soldier uses their skill when it's worth it, and only on enemies they can see.
+- Sniper: fires the Piercing Round when the shot passes through 2+ enemies or hits a Heavy.
+- Machine Gunner: opens Suppressing Fire when 3+ enemies, or a Heavy, are in range.
+- Rifleman: throws a grenade at a cluster of 3+ enemies, but never with a friendly soldier near the blast.
+- Medic: uses Patch Up when someone nearby is below half health, or the group is missing 70+ HP between them.
+
+You can still use any skill yourself at any time. The thresholds are in `AUTO_SKILL` in `src/data/units.ts`.
 
 **Fortify:** each costs 2 supplies. You start with 8 and earn 4 more each wave.
 - **Sandbags** take 3 seconds to build and give half cover.
@@ -81,7 +92,8 @@ npm run build    # produces a playable build in dist/
 | `src/data/units.ts` | Every balance number: soldiers, enemies, skills, cover, structures, fortify costs, supplies, fog, and wave planning. |
 | `src/core/grid.ts` | Tiles, line of sight, cover, destructible structures, pathfinding. |
 | `src/core/entities.ts` | Soldier and enemy state. |
-| `src/scenes/GameScene.ts` | The game rules and controls. |
+| `src/scenes/MenuScene.ts` | The mission setup screen: map choice, squad, options. |
+| `src/scenes/GameScene.ts` | The game rules, controls and soldier skill AI. |
 | `src/ui/Renderer.ts` | Everything drawn on screen: map, units, effects, HUD. |
 | `src/ui/theme.ts` | Every colour and the font. Change the look here. |
 | `DESIGN.md` | The design vision and roadmap. |

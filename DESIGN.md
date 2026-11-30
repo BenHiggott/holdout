@@ -8,8 +8,9 @@ A 2D top-down tactical survival shooter. The player is a **commander**, not a sh
 - **Target platform:** PC on Steam eventually. It is browser-first while prototyping.
 - **Art direction:** a greyscale military command console: DOS-terminal type, FLIR thermal imaging (enemies are white-hot signatures), NATO-style unit symbols (friendly = rectangle, hostile = diamond), map grid references, scanlines. Amber is the single accent for selection and warnings. (This replaced an earlier 16-bit pixel-art idea.) All colours live in `src/ui/theme.ts`, and all drawing lives in `src/ui/Renderer.ts`.
 
-## Current prototype (v0.3)
-- **Four maps,** chosen with M before wave 1. Each is a text layout in `src/data/map.ts` with four named entry zones.
+## Current prototype (v0.4)
+- **Mission setup screen:** map cards with mini-map previews, entry zones and stats. The squad panel lists each soldier's stats and skill, and sets whether the skill starts on AUTO. It is laid out to grow into real squad selection and loadouts. There is a fog of war toggle and a Deploy button. After a defeat, R redeploys on the same map and M returns to setup.
+- **Four maps,** chosen on the setup screen. Each is a text layout in `src/data/map.ts` with four named entry zones.
   - BLOCKHOUSE: the original block, now furnished. Two corridors and a lot of glass.
   - OFFICES: small rooms off two crossing corridors. Four entrances and short sightlines.
   - WAREHOUSE: an open hall with shelving aisles, wide loading bays, and an office block with an interior window.
@@ -22,6 +23,7 @@ A 2D top-down tactical survival shooter. The player is a **commander**, not a sh
   - Doc (Medic): Patch Up
 
   The skills are first drafts and need a proper design pass.
+  - **Auto skills** (on by default, A toggles): soldiers use their own skill when a good opportunity appears among the enemies they can see. The rules are a pierce through 2+ enemies or a Heavy, suppression on 3+ enemies or a Heavy, a grenade on a cluster of 3+ with no friendly soldiers nearby, and a heal when someone is below half health. Thresholds are in `AUTO_SKILL`. The player can always fire manually, or switch a soldier to manual to save their skill.
 - **Three enemy types:**
   - Rusher: fast, melee
   - Gunman: ranged. Holds a spot for a few seconds, then pushes forward.
@@ -48,6 +50,7 @@ A 2D top-down tactical survival shooter. The player is a **commander**, not a sh
    - Soldier stances: hold fire to stay hidden, overwatch.
 2. More tactics: closable and lockable doors, more fortification types (wire, mines, firing slits in boards), repairing structures, friendly fire on grenades, enemies that seek cover, scouting and recon skills that work with the fog of war.
 3. Between-wave choices: spend points on upgrades, new equipment, and recruiting or reviving soldiers.
+   - Squad selection and loadouts on the mission setup screen, from a bigger roster.
 4. Progression: persistent unlocks between runs, more maps, bigger multi-building maps with a scrolling camera.
 5. Characters: backstories, barks and dialogue, a story mode.
 6. Art and audio: refine the console look (unit symbology, thermal effects), ambient audio and music.

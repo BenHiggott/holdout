@@ -19,6 +19,9 @@ export class Soldier {
   threatCover: Cover | null = null;
   /** A fortification this soldier has been ordered to build. */
   job: BuildJob | null = null;
+  /** Let the soldier use their skill on their own when the moment is right. */
+  autoSkill = true;
+  autoTimer = 0;
   /** Mission time at which this soldier was killed. */
   diedAt = 0;
 

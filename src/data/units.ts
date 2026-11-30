@@ -125,6 +125,22 @@ export const FORTIFY = {
 export const START_SUPPLIES = 8;
 export const SUPPLIES_PER_WAVE = 4;
 
+// AUTO SKILLS: when a soldier's skill is set to AUTO, they use it when one of these is true.
+export const AUTO_SKILL = {
+  /** Suppressing Fire: this many visible enemies in weapon range (or any Heavy). */
+  suppressMinEnemies: 3,
+  /** Piercing Round: the shot line passes through this many enemies (or hits a Heavy). */
+  pierceMinEnemies: 2,
+  /** Frag Grenade: this many enemies inside the blast... */
+  grenadeMinEnemies: 3,
+  /** ...and no friendly soldier within the blast radius plus this many tiles. */
+  grenadeSafetyTiles: 1,
+  /** Patch Up: anyone nearby below this fraction of their health... */
+  healBelowFraction: 0.5,
+  /** ...or this much health missing in total across everyone nearby. */
+  healMissingTotal: 70,
+};
+
 // FOG OF WAR: each soldier sees this many tiles further than their weapon reaches.
 export const VISION_BEYOND_RANGE = 3;
 /** How long an enemy stays visible after giving away its position by firing. */
