@@ -106,12 +106,31 @@ export const ENEMIES: Record<string, EnemyDef> = {
 // windows (intact or broken) and crates are half cover. Applies to soldiers and enemies alike.
 export const COVER_HIT_MULTIPLIER = { full: 0.4, half: 0.65, none: 1 } as const;
 
-// WINDOWS: enemies smash through them if that's quicker than walking round to a door.
-export const WINDOW_HP = 60;
-/** How many extra tiles of walking an enemy will accept to avoid smashing a window. */
-export const WINDOW_BREACH_COST = 6;
+// DESTRUCTIBLE STRUCTURES: enemies smash through these when that beats walking round.
+// breachCost = how many extra tiles of walking an enemy will accept to avoid smashing it.
+export type StructureKind = 'window' | 'boarded' | 'sandbags';
+export const STRUCTURES: Record<StructureKind, { hp: number; breachCost: number }> = {
+  window: { hp: 60, breachCost: 6 },
+  boarded: { hp: 180, breachCost: 12 },
+  sandbags: { hp: 140, breachCost: 8 },
+};
 /** Climbing through a broken window is slower than walking. */
 export const VAULT_SPEED_MULTIPLIER = 0.45;
+
+// FORTIFY: a soldier spends supplies and a few seconds of work to build cover.
+export const FORTIFY = {
+  sandbags: { cost: 2, time: 3, name: 'SANDBAGS' },
+  board: { cost: 2, time: 2.5, name: 'BOARD UP WINDOW' },
+} as const;
+export const START_SUPPLIES = 8;
+export const SUPPLIES_PER_WAVE = 4;
+
+// FOG OF WAR: each soldier sees this many tiles further than their weapon reaches.
+export const VISION_BEYOND_RANGE = 3;
+/** How long an enemy stays visible after giving away its position by firing. */
+export const MUZZLE_FLASH_REVEAL = 0.7;
+/** How long a "last known position" marker lingers after an enemy slips out of sight. */
+export const LAST_KNOWN_FADE = 4;
 
 /** Gunmen fire from one spot for this long, then push forward for ADVANCE_TIME before engaging again. */
 export const GUNMAN_HOLD_TIME = 5;
@@ -120,21 +139,48 @@ export const GUNMAN_ADVANCE_TIME = 1.6;
 export const TIME_BETWEEN_WAVES = 10;
 export const HEAL_BETWEEN_WAVES = 20;
 
-/** Which enemies make up wave n (1-based), and how tough they are. */
-export function waveComposition(n: number): { types: string[]; hpScale: number; spawnInterval: number } {
+export type WaveKind = 'MIXED' | 'ASSAULT' | 'FIREFIGHT' | 'HEAVY' | 'ALL SIDES';
+
+export interface WavePlan {
+  number: number;
+  kind: WaveKind;
+  /** Entry zone ids ('1'-'4') the wave will come from. */
+  zones: string[];
+  types: string[];
+  hpScale: number;
+  spawnInterval: number;
+}
+
+/** Plan wave n (1-based): where it comes from, what kind of attack it is, and who is in it. */
+export function planWave(n: number, zoneIds: string[]): WavePlan {
+  const pick = <T>(arr: T[]) => arr[Math.floor(Math.random() * arr.length)];
+  const shuffled = [...zoneIds].sort(() => Math.random() - 0.5);
+
+  let kind: WaveKind;
+  let zoneCount: number;
+  if (n === 1) { kind = 'MIXED'; zoneCount = 1; }
+  else if (n % 5 === 0) { kind = 'ALL SIDES'; zoneCount = zoneIds.length; }
+  else if (n % 4 === 0) { kind = 'HEAVY'; zoneCount = 1; }
+  else { kind = pick<WaveKind>(['MIXED', 'ASSAULT', 'FIREFIGHT']); zoneCount = n <= 3 ? pick([1, 2]) : 2; }
+
+  const total = 4 + n * 2;
+  const rushShare = kind === 'ASSAULT' ? 0.75 : kind === 'FIREFIGHT' ? 0.25 : 0.5;
+  const rushers = Math.round(total * rushShare);
+  const gunmen = total - rushers;
+  const heavies = Math.floor(n / 3) + (kind === 'HEAVY' ? 2 : 0);
+
   const types: string[] = [];
-  const rushers = 2 + n;
-  const gunmen = 2 + n;
-  const heavies = Math.floor(n / 3);
   for (let i = 0; i < rushers; i++) types.push('rusher');
   for (let i = 0; i < gunmen; i++) types.push('gunman');
   for (let i = 0; i < heavies; i++) types.push('heavy');
-  // shuffle so the wave arrives mixed
   for (let i = types.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
     [types[i], types[j]] = [types[j], types[i]];
   }
   return {
+    number: n,
+    kind,
+    zones: shuffled.slice(0, Math.min(zoneCount, zoneIds.length)).sort(),
     types,
     hpScale: 1 + (n - 1) * 0.08,
     spawnInterval: Math.max(0.25, 0.9 - n * 0.04),

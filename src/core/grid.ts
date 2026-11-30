@@ -1,64 +1,101 @@
-// The level as a grid of tiles: what each tile is, line of sight, cover and pathfinding.
+// The level as a grid of tiles: what each tile is, line of sight, cover, destructible structures and pathfinding.
 
-import { WINDOW_BREACH_COST, WINDOW_HP } from '../data/units';
+import type { MapDef } from '../data/map';
+import { STRUCTURES, type StructureKind } from '../data/units';
 
 export const TILE = 32;
 
-export type TileType = 'ground' | 'floor' | 'wall' | 'window' | 'broken' | 'door' | 'crate';
+export type TileType =
+  | 'ground' | 'floor' | 'door'
+  | 'wall' | 'vehicle'
+  | 'window' | 'broken' | 'boarded'
+  | 'crate' | 'desk' | 'sandbags' | 'lowwall';
 export type Cover = 'full' | 'half' | 'none';
-/** Soldiers can't pass intact windows; enemies can, by smashing them first. */
+/** Soldiers can't pass intact obstacles; enemies can, by smashing them first. */
 export type MoveMode = 'soldier' | 'enemy';
 
 export interface Point { x: number; y: number }
 
 const CHAR_TO_TILE: Record<string, TileType> = {
-  '.': 'ground', '_': 'floor', '#': 'wall', 'W': 'window',
-  'D': 'door', 'C': 'crate', 'S': 'ground', 'P': 'floor',
+  '.': 'ground', '_': 'floor', '#': 'wall', 'W': 'window', 'D': 'door',
+  'C': 'crate', 'T': 'desk', 'B': 'sandbags', 'L': 'lowwall', 'V': 'vehicle',
+  'P': 'floor', '1': 'ground', '2': 'ground', '3': 'ground', '4': 'ground',
 };
 
-const ORTHO = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+const WALKABLE = new Set<TileType>(['ground', 'floor', 'door', 'broken']);
+const BLOCKS_SIGHT = new Set<TileType>(['wall', 'vehicle', 'boarded']);
+const FULL_COVER = new Set<TileType>(['wall', 'vehicle', 'boarded']);
+const HALF_COVER = new Set<TileType>(['window', 'broken', 'crate', 'desk', 'sandbags', 'lowwall']);
+
+export const ORTHO = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 
 export class Grid {
   readonly width: number;
   readonly height: number;
   readonly tiles: TileType[][];
-  readonly spawns: Point[] = [];
+  /** What a tile turns back into when sandbags on it are destroyed (floor indoors, ground outside). */
+  private readonly underlay: TileType[][];
+  readonly zones = new Map<string, Point[]>();
   readonly starts: Point[] = [];
-  /** Remaining health of each intact window, keyed by tile index. */
-  readonly windowHp = new Map<number, number>();
+  /** Remaining health of every destructible structure (window, boarded window, sandbags), keyed by tile index. */
+  private readonly hp = new Map<number, number>();
+  /** Bumped whenever a tile changes, so the renderer knows to redraw. */
+  version = 0;
 
-  constructor(rows: string[]) {
+  constructor(map: MapDef) {
+    const rows = map.rows;
     this.height = rows.length;
     this.width = rows[0].length;
     this.tiles = rows.map((row, y) => {
-      if (row.length !== this.width) throw new Error(`Map row ${y} is ${row.length} wide, expected ${this.width}`);
+      if (row.length !== this.width) throw new Error(`${map.name}: row ${y} is ${row.length} wide, expected ${this.width}`);
       return [...row].map((ch, x) => {
         const t = CHAR_TO_TILE[ch];
-        if (!t) throw new Error(`Unknown map character '${ch}' at ${x},${y}`);
-        if (ch === 'S') this.spawns.push({ x, y });
+        if (!t) throw new Error(`${map.name}: unknown map character '${ch}' at ${x},${y}`);
+        if (ch >= '1' && ch <= '4') {
+          if (!this.zones.has(ch)) this.zones.set(ch, []);
+          this.zones.get(ch)!.push({ x, y });
+        }
         if (ch === 'P') this.starts.push({ x, y });
-        if (t === 'window') this.windowHp.set(y * this.width + x, WINDOW_HP);
         return t;
       });
     });
+    this.underlay = this.tiles.map((row, y) => row.map((t, x) => (t === 'floor' || t === 'door' ? 'floor' : this.looksIndoors(x, y) ? 'floor' : 'ground')));
+    for (let y = 0; y < this.height; y++) {
+      for (let x = 0; x < this.width; x++) {
+        const t = this.tiles[y][x];
+        if (t in STRUCTURES) this.hp.set(y * this.width + x, STRUCTURES[t as StructureKind].hp);
+      }
+    }
+  }
+
+  private looksIndoors(x: number, y: number) {
+    let floor = 0, ground = 0;
+    for (const [ox, oy] of ORTHO) {
+      const ch = this.get(x + ox, y + oy);
+      if (ch === 'floor' || ch === 'door') floor++;
+      if (ch === 'ground') ground++;
+    }
+    return floor > ground;
   }
 
   inBounds(x: number, y: number) { return x >= 0 && y >= 0 && x < this.width && y < this.height; }
   get(x: number, y: number): TileType { return this.inBounds(x, y) ? this.tiles[y][x] : 'wall'; }
+  isIndoors(x: number, y: number) { return this.inBounds(x, y) && this.underlay[y][x] === 'floor'; }
 
-  /** Can a unit walk through this tile? Enemies may also path through intact windows (they smash them). */
+  /** Can a unit walk through this tile? Enemies may also path through destructible structures (they smash them). */
   isWalkable(x: number, y: number, mode: MoveMode = 'soldier') {
     const t = this.get(x, y);
-    if (t === 'ground' || t === 'floor' || t === 'door' || t === 'broken') return true;
-    return mode === 'enemy' && t === 'window';
+    if (WALKABLE.has(t)) return true;
+    return mode === 'enemy' && this.isDestructible(x, y);
   }
 
-  blocksSight(x: number, y: number) { return this.get(x, y) === 'wall'; }
+  isDestructible(x: number, y: number) { return this.inBounds(x, y) && this.hp.has(y * this.width + x); }
+  blocksSight(x: number, y: number) { return BLOCKS_SIGHT.has(this.get(x, y)); }
 
   coverOf(x: number, y: number): Cover {
     const t = this.get(x, y);
-    if (t === 'wall') return 'full';
-    if (t === 'window' || t === 'broken' || t === 'crate') return 'half';
+    if (FULL_COVER.has(t)) return 'full';
+    if (HALF_COVER.has(t)) return 'half';
     return 'none';
   }
 
@@ -73,24 +110,39 @@ export class Grid {
     return col + String(t.y + 1).padStart(2, '0');
   }
 
-  // ───────────────────────────── windows ─────────────────────────────
+  // ───────────────────────────── structures ─────────────────────────────
 
-  /** Damage an intact window. Returns true if this blow broke it. */
-  damageWindow(t: Point, amount: number): boolean {
+  /** Damage a destructible structure. Returns what it was if this blow destroyed it, otherwise null. */
+  damageStructure(t: Point, amount: number): StructureKind | null {
     const key = t.y * this.width + t.x;
-    const hp = this.windowHp.get(key);
-    if (hp === undefined) return false;
-    if (hp - amount > 0) { this.windowHp.set(key, hp - amount); return false; }
-    this.windowHp.delete(key);
-    this.tiles[t.y][t.x] = 'broken';
-    return true;
+    const hp = this.hp.get(key);
+    if (hp === undefined) return null;
+    if (hp - amount > 0) { this.hp.set(key, hp - amount); return null; }
+    const was = this.tiles[t.y][t.x] as StructureKind;
+    this.hp.delete(key);
+    this.tiles[t.y][t.x] = was === 'sandbags' ? this.underlay[t.y][t.x] : 'broken';
+    this.version++;
+    return was;
   }
 
-  windowHealth(t: Point): number { return (this.windowHp.get(t.y * this.width + t.x) ?? 0) / WINDOW_HP; }
+  /** 0..1 health of a structure (1 if it isn't one). */
+  structureHealth(t: Point): number {
+    const kind = this.get(t.x, t.y);
+    const hp = this.hp.get(t.y * this.width + t.x);
+    if (hp === undefined || !(kind in STRUCTURES)) return 1;
+    return hp / STRUCTURES[kind as StructureKind].hp;
+  }
+
+  /** Place a player-built structure (sandbags on open ground/floor, or boards over a window). */
+  build(t: Point, kind: 'sandbags' | 'boarded') {
+    this.tiles[t.y][t.x] = kind;
+    this.hp.set(t.y * this.width + t.x, STRUCTURES[kind].hp);
+    this.version++;
+  }
 
   // ───────────────────────────── sight & cover ─────────────────────────────
 
-  /** First pixel point where the line a→b enters a wall, or null if the line is clear. */
+  /** First pixel point where the line a→b enters a sight-blocking tile, or null if the line is clear. */
   firstBlockedPoint(a: Point, b: Point): Point | null {
     // Walk every tile the line passes through (Amanatides & Woo grid traversal).
     let tx = Math.floor(a.x / TILE), ty = Math.floor(a.y / TILE);
@@ -116,9 +168,9 @@ export class Grid {
   hasLineOfSight(a: Point, b: Point): boolean { return this.firstBlockedPoint(a, b) === null; }
 
   /**
-   * Points a unit standing at `p` can shoot from: its own position, plus half a tile out to each
-   * open side. This is "leaning out" of cover: a soldier tucked into a doorway can fire down a
-   * corridor while the doorframe still protects them.
+   * Points a unit standing at `p` can shoot from: its own position, plus just over half a tile out
+   * to each open side. This is "leaning out" of cover: a soldier tucked into a doorway can fire down
+   * a corridor while the doorframe still protects them.
    */
   leanPoints(p: Point): Point[] {
     const t = this.tileAt(p.x, p.y);
@@ -140,11 +192,10 @@ export class Grid {
 
   /**
    * How well is a unit at `at` protected from an attacker at `from`?
-   * Cover counts when a wall (full) or window/crate (half) is next to the unit on the side facing the attacker.
+   * Only obstacles directly beside the unit (not diagonal) count, and only on the side the
+   * attacker is shooting from (within 60 degrees of straight on).
    */
   coverFrom(at: Point, from: Point): Cover {
-    // Only walls/objects directly beside the unit count (not diagonal ones), and only on the side
-    // the attacker is shooting from (within 60 degrees of straight on).
     const t = this.tileAt(at.x, at.y);
     const ax = from.x - at.x, ay = from.y - at.y;
     const len = Math.hypot(ax, ay) || 1;
@@ -165,10 +216,10 @@ export class Grid {
 
   // ───────────────────────────── pathfinding ─────────────────────────────
 
-  /** Extra cost of stepping into a tile, so enemies prefer doors but will smash a window if it's much quicker. */
+  /** Extra cost of stepping into a tile, so enemies prefer doors but will smash through if it's much quicker. */
   private enterCost(x: number, y: number): number {
     const t = this.get(x, y);
-    if (t === 'window') return WINDOW_BREACH_COST;
+    if (t in STRUCTURES && this.isDestructible(x, y)) return STRUCTURES[t as StructureKind].breachCost;
     if (t === 'broken') return 1;
     return 0;
   }
@@ -177,10 +228,10 @@ export class Grid {
     const nx = cx + ox, ny = cy + oy;
     if (!this.isWalkable(nx, ny, mode)) return false;
     if (ox && oy) {
-      // Diagonal: no cutting corners, and no climbing through windows at an angle.
+      // Diagonal: no cutting corners, and no climbing through windows or barricades at an angle.
       if (!this.isWalkable(cx + ox, cy, mode) || !this.isWalkable(cx, cy + oy, mode)) return false;
-      const slow = (t: TileType) => t === 'window' || t === 'broken';
-      if (slow(this.get(nx, ny)) || slow(this.get(cx, cy))) return false;
+      const awkward = (x: number, y: number) => this.get(x, y) === 'broken' || this.isDestructible(x, y);
+      if (awkward(nx, ny) || awkward(cx, cy)) return false;
     }
     return true;
   }

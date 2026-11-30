@@ -17,6 +17,10 @@ export class Soldier {
   lean: Point = { x: 0, y: 0 }; // current drawn offset, eases towards leanTarget
   /** Best cover against the enemies currently able to shoot this soldier; null if nobody can. */
   threatCover: Cover | null = null;
+  /** A fortification this soldier has been ordered to build. */
+  job: BuildJob | null = null;
+  /** Mission time at which this soldier was killed. */
+  diedAt = 0;
 
   constructor(public def: SoldierDef, pos: Point, tile: Point) {
     this.hp = def.maxHp;
@@ -42,6 +46,10 @@ export class Enemy {
   /** Ranged enemies: seconds spent firing from the current spot, and time left pushing forward. */
   engagedTime = 0;
   advancing = 0;
+  /** Fog of war: seconds this enemy stays visible after giving itself away (e.g. by firing). */
+  revealed = 0;
+  /** Was this enemy visible to the squad last time we checked? */
+  seen = false;
 
   constructor(public def: EnemyDef, public x: number, public y: number, hpScale: number) {
     this.maxHp = Math.round(def.maxHp * hpScale);
@@ -52,6 +60,17 @@ export class Enemy {
   get alive() { return this.hp > 0; }
 }
 
+export interface BuildJob {
+  kind: 'sandbags' | 'board';
+  target: Point; // tile being fortified
+  spot: Point; // tile the soldier works from
+  progress: number; // seconds of work done
+  time: number; // seconds needed
+  cost: number; // supplies already spent (refunded if cancelled)
+}
+
+export interface Ghost { x: number; y: number; age: number; heavy: boolean }
+
 export interface Tracer { x1: number; y1: number; x2: number; y2: number; hostile: boolean; life: number; maxLife: number; width: number }
-export interface Blast { x: number; y: number; radius: number; kind: 'explosion' | 'heal' | 'breach'; life: number; maxLife: number }
+export interface Blast { x: number; y: number; radius: number; kind: 'explosion' | 'heal' | 'breach' | 'ping' | 'built'; life: number; maxLife: number }
 export interface LogLine { time: number; text: string; level: 'info' | 'warn' | 'alert' }

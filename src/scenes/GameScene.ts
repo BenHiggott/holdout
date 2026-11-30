@@ -1,65 +1,90 @@
 import Phaser from 'phaser';
-import { Grid, TILE, type Cover, type Point } from '../core/grid';
-import { Enemy, Soldier, type Blast, type LogLine, type Tracer } from '../core/entities';
-import { LEVEL_1 } from '../data/map';
+import { Grid, ORTHO, TILE, type Cover, type Point } from '../core/grid';
+import { Enemy, Soldier, type Blast, type Ghost, type LogLine, type Tracer } from '../core/entities';
+import { MAPS, type MapDef } from '../data/map';
 import {
-  COVER_HIT_MULTIPLIER, ENEMIES, GUNMAN_ADVANCE_TIME, GUNMAN_HOLD_TIME, HEAL_BETWEEN_WAVES, SQUAD, TIME_BETWEEN_WAVES, VAULT_SPEED_MULTIPLIER, waveComposition,
+  COVER_HIT_MULTIPLIER, ENEMIES, FORTIFY, GUNMAN_ADVANCE_TIME, GUNMAN_HOLD_TIME, HEAL_BETWEEN_WAVES,
+  LAST_KNOWN_FADE, MUZZLE_FLASH_REVEAL, SQUAD, START_SUPPLIES, SUPPLIES_PER_WAVE, TIME_BETWEEN_WAVES,
+  VAULT_SPEED_MULTIPLIER, VISION_BEYOND_RANGE, planWave, type WavePlan,
 } from '../data/units';
 import { Renderer, LAYOUT } from '../ui/Renderer';
 import { pad2 } from '../core/format';
 
 export type Phase = 'setup' | 'wave' | 'intermission' | 'gameover';
+/** What a left-click on the map will do for the selected soldier. */
+export type OrderMode = 'move' | 'skill' | 'fortify';
 
 const COVER_RANK: Record<Cover, number> = { none: 0, half: 1, full: 2 };
 
+// Chosen map and fog setting survive a restart.
+let currentMap = 0;
+let fogEnabled = true;
+
 export class GameScene extends Phaser.Scene {
+  map!: MapDef;
   grid!: Grid;
   soldiers: Soldier[] = [];
   enemies: Enemy[] = [];
   tracers: Tracer[] = [];
   blasts: Blast[] = [];
+  ghosts: Ghost[] = [];
   log: LogLine[] = [];
 
   phase: Phase = 'setup';
   paused = false;
   wave = 0;
+  /** The wave that is coming next (during setup/intermission) or currently attacking. */
+  plan!: WavePlan;
   spawnQueue: string[] = [];
   intermission = 0;
   kills = 0;
   score = 0;
+  supplies = START_SUPPLIES;
   missionTime = 0;
 
   selected = -1;
-  targeting = false;
+  mode: OrderMode = 'move';
   pointer: Point = { x: -1000, y: -1000 };
   hint = '';
   hintTimer = 0;
+  /** The setup briefing box closes once the player starts giving orders. */
+  briefingOpen = true;
+
+  fog = fogEnabled;
+  /** 1 where at least one soldier can currently see the tile. */
+  visible!: Uint8Array;
+  visVersion = 0;
 
   private spawnTimer = 0;
-  private spawnInterval = 1;
-  private hpScale = 1;
   private flowField!: Float32Array;
   private flowTimer = 0;
+  private visTimer = 0;
   private lastCallout = new Map<Soldier, number>();
   private view!: Renderer;
 
   constructor() { super('Game'); }
 
   create() {
-    this.grid = new Grid(LEVEL_1);
+    this.map = MAPS[currentMap];
+    this.grid = new Grid(this.map);
     this.soldiers = [];
     this.enemies = [];
     this.tracers = [];
     this.blasts = [];
+    this.ghosts = [];
     this.log = [];
     this.phase = 'setup';
     this.paused = false;
     this.wave = 0;
     this.kills = 0;
     this.score = 0;
+    this.supplies = START_SUPPLIES;
     this.missionTime = 0;
     this.selected = 0;
-    this.targeting = false;
+    this.mode = 'move';
+    this.briefingOpen = true;
+    this.fog = fogEnabled;
+    this.visible = new Uint8Array(this.grid.width * this.grid.height);
     this.lastCallout.clear();
 
     SQUAD.forEach((def, i) => {
@@ -67,11 +92,16 @@ export class GameScene extends Phaser.Scene {
       this.soldiers.push(new Soldier(def, this.grid.center(tile), tile));
     });
     this.recomputeFlow();
+    this.updateVisibility();
 
     this.view = new Renderer(this);
     this.setupInput();
-    this.addLog('SQUAD DEPLOYED. AWAITING ORDERS.');
+    this.addLog(`SQUAD DEPLOYED: ${this.map.name}.`);
+    this.planNextWave();
   }
+
+  zoneName(id: string) { return this.map.zones[id] ?? `ZONE ${id}`; }
+  planText(p: WavePlan) { return `${p.kind} FROM ${p.zones.map((z) => this.zoneName(z)).join(' + ')}`; }
 
   // ───────────────────────────────────────── input ─────────────────────────────────────────
 
@@ -83,14 +113,23 @@ export class GameScene extends Phaser.Scene {
     const kb = this.input.keyboard!;
     kb.on('keydown-SPACE', () => this.togglePause());
     kb.on('keydown-Q', () => this.activateSkill());
-    kb.on('keydown-ESC', () => { this.targeting = false; });
+    kb.on('keydown-B', () => this.toggleFortify());
+    kb.on('keydown-ESC', () => this.cancelOrDeselect());
     kb.on('keydown-ENTER', () => this.startNextWave());
     kb.on('keydown-R', () => { if (this.phase === 'gameover') this.scene.restart(); });
+    kb.on('keydown-M', () => { if (this.phase === 'setup') { currentMap = (currentMap + 1) % MAPS.length; this.scene.restart(); } });
+    kb.on('keydown-F', () => {
+      fogEnabled = !fogEnabled;
+      this.fog = fogEnabled;
+      this.visVersion++;
+      this.showHint(`FOG OF WAR ${this.fog ? 'ON' : 'OFF'}`);
+    });
     ['ONE', 'TWO', 'THREE', 'FOUR'].forEach((k, i) => kb.on(`keydown-${k}`, () => this.select(i)));
   }
 
   private onClick(p: Phaser.Input.Pointer) {
     if (this.phase === 'gameover') { this.scene.restart(); return; }
+    if (p.rightButtonDown()) { this.cancelOrDeselect(); return; }
     const x = p.worldX, y = p.worldY;
 
     // unit cards in the bottom console
@@ -103,24 +142,27 @@ export class GameScene extends Phaser.Scene {
       return;
     }
     if (y < 0) return; // top status bar
+    this.briefingOpen = false;
 
-    if (this.targeting) {
-      if (p.rightButtonDown()) { this.targeting = false; return; }
-      this.useTargetedSkill({ x, y });
-      return;
-    }
+    if (this.mode === 'skill') { this.useTargetedSkill({ x, y }); return; }
+    if (this.mode === 'fortify') { this.orderFortify(this.grid.tileAt(x, y)); return; }
 
-    if (p.leftButtonDown()) {
-      const hit = this.soldiers.findIndex((s) => s.alive && Math.hypot(s.x - x, s.y - y) < TILE * 0.55);
-      if (hit >= 0) { this.select(hit); return; }
-    }
+    const hit = this.soldiers.findIndex((s) => s.alive && Math.hypot(s.x - x, s.y - y) < TILE * 0.55);
+    if (hit >= 0) { this.select(hit); return; }
     this.orderMove({ x, y });
+  }
+
+  /** Right-click / ESC: first back out of skill or fortify targeting, then deselect. */
+  private cancelOrDeselect() {
+    if (this.mode !== 'move') { this.mode = 'move'; return; }
+    this.selected = -1;
   }
 
   private select(i: number) {
     if (!this.soldiers[i]?.alive) return;
+    this.briefingOpen = false;
     this.selected = i;
-    this.targeting = false;
+    this.mode = 'move';
   }
 
   get selectedSoldier(): Soldier | null {
@@ -128,17 +170,21 @@ export class GameScene extends Phaser.Scene {
     return s && s.alive ? s : null;
   }
 
+  private tileTaken(t: Point, except?: Soldier) {
+    return this.soldiers.some((o) => o !== except && o.alive && (
+      (o.dest && o.dest.x === t.x && o.dest.y === t.y) ||
+      (o.job && o.job.target.x === t.x && o.job.target.y === t.y)));
+  }
+
   private orderMove(px: Point) {
     const s = this.selectedSoldier;
     if (!s) return;
     const target = this.grid.tileAt(px.x, px.y);
     if (!this.grid.isWalkable(target.x, target.y)) { this.showHint('CANNOT MOVE THERE'); return; }
-    if (this.soldiers.some((o) => o !== s && o.alive && o.dest && o.dest.x === target.x && o.dest.y === target.y)) {
-      this.showHint('POSITION ALREADY ASSIGNED');
-      return;
-    }
+    if (this.tileTaken(target, s)) { this.showHint('POSITION ALREADY ASSIGNED'); return; }
     const path = this.grid.findPath(this.grid.tileAt(s.x, s.y), target);
     if (!path) { this.showHint('NO ROUTE'); return; }
+    this.cancelJob(s);
     s.path = path;
     s.dest = target;
     s.leanTarget = null;
@@ -150,16 +196,104 @@ export class GameScene extends Phaser.Scene {
     this.paused = !this.paused;
   }
 
+  // ───────────────────────────────────────── waves ─────────────────────────────────────────
+
+  private planNextWave() {
+    this.plan = planWave(this.wave + 1, [...this.grid.zones.keys()]);
+    this.addLog(`INTEL: WAVE ${pad2(this.plan.number)} ${this.planText(this.plan)}`, 'warn');
+  }
+
   private startNextWave() {
     if (this.phase !== 'setup' && this.phase !== 'intermission') return;
-    this.wave++;
-    const comp = waveComposition(this.wave);
-    this.spawnQueue = comp.types;
-    this.hpScale = comp.hpScale;
-    this.spawnInterval = comp.spawnInterval;
+    this.wave = this.plan.number;
+    this.spawnQueue = [...this.plan.types];
     this.spawnTimer = 0;
     this.phase = 'wave';
-    this.addLog(`WAVE ${pad2(this.wave)} INBOUND: ${comp.types.length} HOSTILES`, 'warn');
+    this.addLog(`WAVE ${pad2(this.wave)} INBOUND: ${this.spawnQueue.length} HOSTILES`, 'alert');
+  }
+
+  // ───────────────────────────────────────── fortify ─────────────────────────────────────────
+
+  private toggleFortify() {
+    const s = this.selectedSoldier;
+    if (!s || this.phase === 'gameover') return;
+    this.mode = this.mode === 'fortify' ? 'move' : 'fortify';
+  }
+
+  /** What fortification (if any) the selected soldier could build on a tile, and why not if not. */
+  fortifyOption(t: Point): { kind: 'sandbags' | 'board'; cost: number } | { error: string } {
+    const g = this.grid;
+    if (!g.inBounds(t.x, t.y)) return { error: 'OUT OF BOUNDS' };
+    const type = g.get(t.x, t.y);
+    let kind: 'sandbags' | 'board';
+    if (type === 'window' || type === 'broken') kind = 'board';
+    else if (type === 'ground' || type === 'floor' || type === 'door') kind = 'sandbags';
+    else return { error: 'CAN\'T FORTIFY THERE' };
+    if ([...g.zones.values()].some((z) => z.some((p) => p.x === t.x && p.y === t.y))) return { error: 'TOO CLOSE TO THE ENEMY ENTRY' };
+    if (this.tileTaken(t)) return { error: 'A SOLDIER IS USING THAT TILE' };
+    if (this.soldiers.some((o) => o.alive && g.tileAt(o.x, o.y).x === t.x && g.tileAt(o.x, o.y).y === t.y)) return { error: 'A SOLDIER IS STANDING THERE' };
+    const cost = FORTIFY[kind].cost;
+    if (this.supplies < cost) return { error: `NEED ${cost} SUPPLIES` };
+    return { kind, cost };
+  }
+
+  private orderFortify(t: Point) {
+    const s = this.selectedSoldier;
+    if (!s) { this.mode = 'move'; return; }
+    const opt = this.fortifyOption(t);
+    if ('error' in opt) { this.showHint(opt.error); return; }
+
+    // Work from the nearest free tile beside the target (from inside, for windows, if possible).
+    const here = this.grid.tileAt(s.x, s.y);
+    let best: { spot: Point; path: Point[]; score: number } | null = null;
+    for (const [ox, oy] of ORTHO) {
+      const spot = { x: t.x + ox, y: t.y + oy };
+      if (!this.grid.isWalkable(spot.x, spot.y) || this.tileTaken(spot, s)) continue;
+      const path = spot.x === here.x && spot.y === here.y ? [] : this.grid.findPath(here, spot);
+      if (!path) continue;
+      const score = path.length + (opt.kind === 'board' && !this.grid.isIndoors(spot.x, spot.y) ? 20 : 0);
+      if (!best || score < best.score) best = { spot, path, score };
+    }
+    if (!best) { this.showHint('NO WAY TO REACH THAT SPOT'); return; }
+
+    this.cancelJob(s);
+    this.supplies -= opt.cost;
+    s.job = { kind: opt.kind, target: t, spot: best.spot, progress: 0, time: FORTIFY[opt.kind].time, cost: opt.cost };
+    s.path = best.path;
+    s.dest = best.spot;
+    s.leanTarget = null;
+    this.mode = 'move';
+    this.recomputeFlow();
+  }
+
+  private cancelJob(s: Soldier) {
+    if (!s.job) return;
+    this.supplies += s.job.cost;
+    s.job = null;
+  }
+
+  private workOnJob(s: Soldier, dt: number) {
+    const job = s.job!;
+    job.progress += dt;
+    s.aim = this.grid.center(job.target);
+    if (job.progress < job.time) return;
+
+    const t = job.target;
+    const type = this.grid.get(t.x, t.y);
+    const c = this.grid.center(t);
+    const blocked = this.enemies.some((e) => Math.hypot(e.x - c.x, e.y - c.y) < TILE * 0.7);
+    const valid = job.kind === 'board' ? (type === 'window' || type === 'broken') : (type === 'ground' || type === 'floor' || type === 'door');
+    s.job = null;
+    if (!valid || blocked) {
+      this.supplies += job.cost;
+      this.addLog(`${s.def.name.toUpperCase()}: CAN'T BUILD AT ${this.grid.gridRef(t)}.`);
+      return;
+    }
+    this.grid.build(t, job.kind === 'board' ? 'boarded' : 'sandbags');
+    this.blasts.push({ x: c.x, y: c.y, radius: TILE * 0.8, kind: 'built', life: 0.5, maxLife: 0.5 });
+    this.addLog(`${s.def.name.toUpperCase()}: ${job.kind === 'board' ? 'WINDOW BOARDED' : 'SANDBAGS PLACED'} AT ${this.grid.gridRef(t)}.`);
+    this.recomputeFlow();
+    this.visTimer = 0;
   }
 
   // ───────────────────────────────────────── skills ─────────────────────────────────────────
@@ -169,7 +303,7 @@ export class GameScene extends Phaser.Scene {
     if (!s || this.phase === 'gameover') return;
     if (s.skillCooldown > 0) { this.showHint(`${s.def.skill.name.toUpperCase()} READY IN ${Math.ceil(s.skillCooldown)}S`); return; }
     const skill = s.def.skill;
-    if (skill.targeted) { this.targeting = !this.targeting; return; }
+    if (skill.targeted) { this.mode = this.mode === 'skill' ? 'move' : 'skill'; return; }
 
     if (skill.kind === 'overdrive') {
       s.overdrive = skill.duration!;
@@ -188,7 +322,7 @@ export class GameScene extends Phaser.Scene {
 
   private useTargetedSkill(target: Point) {
     const s = this.selectedSoldier;
-    if (!s) { this.targeting = false; return; }
+    if (!s) { this.mode = 'move'; return; }
     const skill = s.def.skill;
     const d = Math.hypot(target.x - s.x, target.y - s.y);
 
@@ -210,7 +344,7 @@ export class GameScene extends Phaser.Scene {
       s.aim = target;
     }
     s.skillCooldown = skill.cooldown;
-    this.targeting = false;
+    this.mode = 'move';
   }
 
   piercingEnd(s: Soldier, target: Point): Point {
@@ -218,6 +352,49 @@ export class GameScene extends Phaser.Scene {
     const len = Math.hypot(dx, dy) || 1;
     const far = { x: s.x + (dx / len) * s.def.skill.range! * TILE, y: s.y + (dy / len) * s.def.skill.range! * TILE };
     return this.grid.firstBlockedPoint(s, far) ?? far;
+  }
+
+  // ───────────────────────────────────────── fog of war ─────────────────────────────────────────
+
+  private updateVisibility() {
+    this.visTimer = 0.15;
+    const g = this.grid;
+    const vis = this.visible;
+    vis.fill(0);
+    for (const s of this.soldiers) {
+      if (!s.alive) continue;
+      const r = s.def.range + VISION_BEYOND_RANGE;
+      const st = g.tileAt(s.x, s.y);
+      const eyes = g.leanPoints(s);
+      for (let y = Math.max(0, st.y - r); y <= Math.min(g.height - 1, st.y + r); y++) {
+        for (let x = Math.max(0, st.x - r); x <= Math.min(g.width - 1, st.x + r); x++) {
+          const i = y * g.width + x;
+          if (vis[i] || (x - st.x) ** 2 + (y - st.y) ** 2 > r * r) continue;
+          const c = g.center({ x, y });
+          if (eyes.some((e) => g.hasLineOfSight(e, c))) vis[i] = 1;
+        }
+      }
+    }
+    this.visVersion++;
+  }
+
+  isVisibleAt(p: Point) {
+    if (!this.fog) return true;
+    const t = this.grid.tileAt(p.x, p.y);
+    return this.grid.inBounds(t.x, t.y) && this.visible[t.y * this.grid.width + t.x] === 1;
+  }
+
+  enemyVisible(e: Enemy) { return !this.fog || e.revealed > 0 || this.isVisibleAt(e); }
+
+  /** Leave a fading "last known position" marker for enemies that just slipped out of sight. */
+  private trackSightings(dt: number) {
+    for (const e of this.enemies) {
+      const v = this.enemyVisible(e);
+      if (e.seen && !v && e.alive) this.ghosts.push({ x: e.x, y: e.y, age: 0, heavy: e.def.id === 'heavy' });
+      e.seen = v;
+    }
+    for (const gh of this.ghosts) gh.age += dt;
+    this.ghosts = this.ghosts.filter((gh) => gh.age < LAST_KNOWN_FADE && !this.isVisibleAt(gh));
   }
 
   // ───────────────────────────────────────── simulation ─────────────────────────────────────────
@@ -242,11 +419,11 @@ export class GameScene extends Phaser.Scene {
     if (this.phase === 'wave' && this.spawnQueue.length) {
       this.spawnTimer -= dt;
       if (this.spawnTimer <= 0) {
-        this.spawnTimer = this.spawnInterval;
+        this.spawnTimer = this.plan.spawnInterval;
         const type = this.spawnQueue.pop()!;
-        const sp = Phaser.Utils.Array.GetRandom(this.grid.spawns);
-        const c = this.grid.center(sp);
-        this.enemies.push(new Enemy(ENEMIES[type], c.x + rand(-6, 6), c.y + rand(-6, 6), this.hpScale));
+        const tiles = this.plan.zones.flatMap((z) => this.grid.zones.get(z) ?? []);
+        const c = this.grid.center(Phaser.Utils.Array.GetRandom(tiles));
+        this.enemies.push(new Enemy(ENEMIES[type], c.x + rand(-6, 6), c.y + rand(-6, 6), this.plan.hpScale));
       }
     }
 
@@ -262,6 +439,10 @@ export class GameScene extends Phaser.Scene {
     this.enemies = this.enemies.filter((e) => e.alive);
     this.kills += before - this.enemies.length;
 
+    this.visTimer -= dt;
+    if (this.visTimer <= 0) this.updateVisibility();
+    this.trackSightings(dt);
+
     for (const t of this.tracers) t.life -= dt;
     this.tracers = this.tracers.filter((t) => t.life > 0);
     for (const b of this.blasts) b.life -= dt;
@@ -270,8 +451,11 @@ export class GameScene extends Phaser.Scene {
     if (this.phase === 'wave' && !this.spawnQueue.length && !this.enemies.length) {
       this.phase = 'intermission';
       this.intermission = TIME_BETWEEN_WAVES;
+      this.supplies += SUPPLIES_PER_WAVE;
       for (const s of this.soldiers) if (s.alive) s.hp = Math.min(s.def.maxHp, s.hp + HEAL_BETWEEN_WAVES);
-      this.addLog(`WAVE ${pad2(this.wave)} REPELLED. SQUAD +${HEAL_BETWEEN_WAVES} HP.`);
+      this.ghosts = [];
+      this.addLog(`WAVE ${pad2(this.wave)} REPELLED. +${HEAL_BETWEEN_WAVES} HP, +${SUPPLIES_PER_WAVE} SUPPLIES.`);
+      this.planNextWave();
     } else if (this.phase === 'intermission') {
       this.intermission -= dt;
       if (this.intermission <= 0) this.startNextWave();
@@ -279,12 +463,12 @@ export class GameScene extends Phaser.Scene {
 
     if (!this.soldiers.some((s) => s.alive)) {
       this.phase = 'gameover';
-      this.targeting = false;
+      this.mode = 'move';
       this.addLog('ALL UNITS LOST.', 'alert');
     }
     if (this.selected >= 0 && !this.soldiers[this.selected].alive) {
-      this.selected = this.soldiers.findIndex((s) => s.alive);
-      this.targeting = false;
+      this.selected = -1;
+      this.mode = 'move';
     }
   }
 
@@ -304,12 +488,21 @@ export class GameScene extends Phaser.Scene {
     if (s.path.length) {
       const here = this.grid.tileAt(s.x, s.y);
       const vault = this.grid.get(here.x, here.y) === 'broken' ? VAULT_SPEED_MULTIPLIER : 1;
-      const next = this.grid.center(s.path[0]);
-      if (moveTowards(s, next, s.def.speed * TILE * dt * vault)) s.path.shift();
-      s.aim = next;
+      const next = s.path[0];
+      if (!this.grid.isWalkable(next.x, next.y)) { // something was built in the way
+        const route = s.dest ? this.grid.findPath(here, s.dest) : null;
+        if (route) s.path = route; else { s.path = []; this.cancelJob(s); }
+        return;
+      }
+      const c = this.grid.center(next);
+      if (moveTowards(s, c, s.def.speed * TILE * dt * vault)) s.path.shift();
+      s.aim = c;
       s.leanTarget = null;
       return;
     }
+
+    // building: no shooting while hands are full
+    if (s.job) { s.leanTarget = null; this.workOnJob(s, dt); return; }
 
     // nearest enemy we have a line of fire to (possibly by leaning out of cover)
     let target: Enemy | null = null;
@@ -341,20 +534,26 @@ export class GameScene extends Phaser.Scene {
   private updateEnemy(e: Enemy, dt: number) {
     e.attackTimer -= dt;
     e.hitFlash = Math.max(0, e.hitFlash - dt);
+    e.revealed = Math.max(0, e.revealed - dt);
     const reach = e.def.attackRange * TILE;
 
-    // smashing a window
+    // smashing through a window, boards or sandbags
     if (e.breaching) {
-      if (this.grid.get(e.breaching.x, e.breaching.y) !== 'window') { e.breaching = null; }
+      if (!this.grid.isDestructible(e.breaching.x, e.breaching.y)) { e.breaching = null; }
       else {
         if (e.attackTimer <= 0) {
           e.attackTimer = e.def.attackInterval;
-          if (this.grid.damageWindow(e.breaching, e.def.damage)) {
-            const c = this.grid.center(e.breaching);
+          const t = e.breaching;
+          const c = this.grid.center(t);
+          if (!this.isVisibleAt(c)) this.blasts.push({ x: c.x, y: c.y, radius: TILE * 0.7, kind: 'ping', life: 0.6, maxLife: 0.6 });
+          const destroyed = this.grid.damageStructure(t, e.def.damage);
+          if (destroyed) {
             this.blasts.push({ x: c.x, y: c.y, radius: TILE, kind: 'breach', life: 0.5, maxLife: 0.5 });
-            this.addLog(`WINDOW BREACHED AT ${this.grid.gridRef(e.breaching)}`, 'alert');
+            const what = destroyed === 'window' ? 'WINDOW BREACHED' : destroyed === 'boarded' ? 'BOARDS TORN DOWN' : 'SANDBAGS DESTROYED';
+            this.addLog(`${what} AT ${this.grid.gridRef(t)}`, 'alert');
             e.breaching = null;
             this.recomputeFlow();
+            this.visTimer = 0;
           }
         }
         return;
@@ -372,7 +571,7 @@ export class GameScene extends Phaser.Scene {
       if (!s.alive) continue;
       const d = Math.hypot(s.x - e.x, s.y - e.y);
       if (d > reach + (e.def.ranged ? 0 : TILE * 0.3) || d >= best) continue;
-      // ranged enemies can hit a soldier who is leaning out of cover; melee needs a clear path
+      // ranged enemies can hit a soldier who is leaning out of cover (or busy building); melee needs a clear path
       const f = e.def.ranged ? (s.moving ? (this.grid.hasLineOfSight(s, e) ? s : null) : this.grid.lineOfFire(s, e))
         : (this.grid.hasLineOfSight(s, e) ? s : null);
       if (f) { best = d; target = s; exposed = f; }
@@ -388,6 +587,7 @@ export class GameScene extends Phaser.Scene {
       if (e.attackTimer <= 0) {
         e.attackTimer = e.def.attackInterval;
         if (e.def.ranged) {
+          e.revealed = MUZZLE_FLASH_REVEAL;
           const falloff = 1 - 0.3 * (best / reach);
           const hit = Math.random() < e.def.accuracy * falloff * COVER_HIT_MULTIPLIER[cover];
           const aimAt = { x: target.x + target.lean.x, y: target.y + target.lean.y };
@@ -404,11 +604,11 @@ export class GameScene extends Phaser.Scene {
     this.advanceEnemy(e, dt);
   }
 
-  /** Walk downhill on the flow field towards the squad, smashing windows in the way. */
+  /** Walk downhill on the flow field towards the squad, smashing anything destructible in the way. */
   private advanceEnemy(e: Enemy, dt: number) {
     const here = this.grid.tileAt(e.x, e.y);
     const next = this.grid.isWalkable(here.x, here.y, 'enemy') ? this.grid.nextStep(this.flowField, here, 'enemy') : null;
-    if (next && this.grid.get(next.x, next.y) === 'window') {
+    if (next && this.grid.isDestructible(next.x, next.y)) {
       const c = this.grid.center(here);
       if (Math.hypot(c.x - e.x, c.y - e.y) < TILE * 0.3) { e.breaching = next; return; }
       moveTowards(e, c, e.def.speed * TILE * dt);
@@ -454,7 +654,9 @@ export class GameScene extends Phaser.Scene {
     if (!s.alive) {
       s.path = [];
       s.dest = null;
+      s.job = null;
       s.leanTarget = null;
+      s.diedAt = this.missionTime;
       this.addLog(`${s.def.name.toUpperCase()} IS DOWN!`, 'alert');
       this.recomputeFlow();
     }
@@ -472,7 +674,7 @@ export class GameScene extends Phaser.Scene {
 
   addLog(text: string, level: LogLine['level'] = 'info') {
     this.log.push({ time: this.missionTime, text, level });
-    if (this.log.length > 30) this.log.shift();
+    if (this.log.length > 40) this.log.shift();
   }
 
   private showHint(msg: string) {

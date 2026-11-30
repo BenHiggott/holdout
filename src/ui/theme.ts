@@ -17,6 +17,10 @@ export const C = {
   crate: 0x23272b,
   crateEdge: 0x5d6469,
   spawn: 0x3c4246,
+  vehicle: 0x262b2f,
+  lowwall: 0x2a2f33,
+  sandbag: 0x3b4044,
+  plank: 0x4d5357,
   gridLabel: 0x2e3438,
 
   // units
@@ -33,6 +37,7 @@ export const C = {
   panelEdge: 0x2b3135,
   accent: 0xf0a640, // amber: selection, targeting, warnings
   danger: 0xff5a3c, // used sparingly: casualties, critical HP
+  kiaFill: 0x1c0f0c, // background of a fallen soldier's card
 };
 
 export const hex = (n: number) => '#' + n.toString(16).padStart(6, '0');
