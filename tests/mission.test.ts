@@ -2,11 +2,13 @@ import { describe, expect, it } from 'vitest';
 import { Rng } from '../src/core/rng';
 import { TILE } from '../src/core/grid';
 import { MAPS } from '../src/data/map';
-import { AIRDROP, DEFAULT_SQUAD, EXTRACTION, FORTIFY, ROSTER, START_SUPPLIES, SUPPLIES_PER_WAVE, planWave } from '../src/data/units';
+import { AIRDROP, DEFAULT_SQUAD, EXTRACTION, FLANK, FORTIFY, ROSTER, START_SUPPLIES, SUPPLIES_PER_WAVE, planWave } from '../src/data/units';
+import { SPEECH_TIME } from '../src/data/chatter';
 import { Mission } from '../src/sim/Mission';
+import { TEST_MAP } from './fixtures';
 
 const DT = 1 / 30;
-const map = (id: string) => MAPS.find((m) => m.id === id)!;
+const map = (id: string) => (id === 'blockhouse' ? TEST_MAP : MAPS.find((m) => m.id === id)!);
 
 function mission(opts: { squad?: string[]; seed?: number; mapId?: string } = {}) {
   return new Mission({ map: map(opts.mapId ?? 'blockhouse'), squad: opts.squad ?? DEFAULT_SQUAD, fog: false, seed: opts.seed ?? 1 });
@@ -112,30 +114,6 @@ describe('mission flow', () => {
     expect(e).toBeDefined();
     const lz = m.grid.lzCenter();
     expect(Math.hypot(e.x - lz.x, e.y - lz.y) / TILE).toBeLessThanOrEqual(8);
-  });
-
-  it('after the final wave the chopper comes, and soldiers on the landing zone get out', () => {
-    const m = mission();
-    m.wave = m.map.waves - 1;
-    m.planNextWave();
-    m.startNextWave();
-    run(m, 1);
-    clearWave(m);
-    m.step(DT);
-    expect(m.phase).toBe('extract');
-
-    // two soldiers make it to the pad; the others stay inside
-    const [a, b] = m.soldiers;
-    for (const [s, t] of [[a, m.grid.lz[0]], [b, m.grid.lz[1]]] as const) {
-      const c = m.grid.center(t);
-      s.x = c.x; s.y = c.y; s.path = [];
-    }
-    run(m, EXTRACTION.chopperEta + 1, () => a.extracted);
-    expect(a.extracted && b.extracted).toBe(true);
-    run(m, EXTRACTION.groundTime + 1);
-    expect(m.active).toBe(false);
-    expect(m.outcome).toBe('extracted');
-    expect(m.extractedCount).toBe(2);
   });
 
   it('losing every soldier ends the mission', () => {
@@ -283,5 +261,179 @@ describe('airdrops and upgrades', () => {
     m.scheduleDrop();
     run(m, AIRDROP.fallTime + AIRDROP.lifetime + 1);
     expect(m.drops).toHaveLength(0);
+  });
+});
+
+describe('extraction', () => {
+  /** Clear the final wave so the chopper is called. Everyone is made very tough so tests aren't about survival. */
+  function toExtraction(seed = 1) {
+    const m = mission({ seed });
+    m.wave = m.map.waves - 1;
+    m.planNextWave();
+    m.startNextWave();
+    run(m, 1);
+    clearWave(m);
+    m.step(DT);
+    for (const s of m.soldiers) s.hp = 1e6;
+    return m;
+  }
+  const onPad = (m: Mission, i: number) => {
+    const s = m.soldiers[i], c = m.grid.center(m.grid.lz[i]);
+    s.x = c.x; s.y = c.y; s.path = [];
+  };
+
+  it('the chopper flies in, lands, waits, then flies away, and only then does the mission end', () => {
+    const m = toExtraction();
+    expect(m.phase).toBe('extract');
+    expect(m.chopper).toBe('inbound');
+    run(m, EXTRACTION.chopperEta + 0.5, () => m.chopper === 'landed');
+    expect(m.chopper).toBe('landed');
+    run(m, EXTRACTION.groundTime + 0.5, () => m.chopper === 'departing');
+    expect(m.chopper).toBe('departing');
+    expect(m.active).toBe(true); // still watching it go
+    run(m, EXTRACTION.departTime + 0.5, () => !m.active);
+    expect(m.active).toBe(false);
+  });
+
+  it('soldiers on the pad go aboard; anyone left on the ground when it leaves is captured', () => {
+    const m = toExtraction();
+    onPad(m, 0); onPad(m, 1);
+    run(m, EXTRACTION.chopperEta + 1, () => m.soldiers[0].extracted);
+    expect(m.soldiers[0].extracted && m.soldiers[1].extracted).toBe(true);
+    expect(m.soldiers[0].alive).toBe(false); // aboard, off the map
+    run(m, EXTRACTION.groundTime + EXTRACTION.departTime + 2, () => !m.active);
+    expect(m.outcome).toBe('extracted');
+    expect(m.extractedCount).toBe(2);
+    expect(m.soldiers[2].captured && m.soldiers[3].captured).toBe(true);
+    // the ones left behind shouted as it lifted off
+    expect(m.log.some((l) => l.text.startsWith(m.soldiers[2].def.name.toUpperCase() + ':'))).toBe(true);
+  });
+
+  it('once everyone is aboard the chopper leaves straight away', () => {
+    const m = toExtraction();
+    m.soldiers.forEach((_, i) => onPad(m, i));
+    run(m, EXTRACTION.chopperEta + 1, () => m.chopper === 'departing');
+    expect(m.chopper).toBe('departing');
+    expect(m.chopperGround).toBeGreaterThan(EXTRACTION.groundTime - 1);
+  });
+
+  it('if nobody makes it aboard, the squad is captured', () => {
+    const m = toExtraction();
+    run(m, EXTRACTION.chopperEta + EXTRACTION.groundTime + EXTRACTION.departTime + 2, () => !m.active);
+    expect(m.outcome).toBe('captured');
+    expect(m.soldiers.every((s) => s.captured)).toBe(true);
+  });
+});
+
+describe('group orders', () => {
+  it('a group spreads over separate tiles around the point clicked', () => {
+    const m = mission();
+    expect(m.orderGroupMove(m.soldiers, m.grid.center({ x: 14, y: 10 }))).toBeNull();
+    const dests = m.soldiers.map((s) => `${s.dest!.x},${s.dest!.y}`);
+    expect(new Set(dests).size).toBe(4);
+    expect(dests).toContain('14,10');
+    for (const s of m.soldiers) expect(Math.abs(s.dest!.x - 14) + Math.abs(s.dest!.y - 10)).toBeLessThanOrEqual(3);
+  });
+
+  it('a group keeps off tiles that other soldiers are heading for', () => {
+    const m = mission();
+    const [first, ...rest] = m.soldiers;
+    m.orderMove(first, m.grid.center({ x: 14, y: 10 }));
+    expect(m.orderGroupMove(rest, m.grid.center({ x: 14, y: 10 }))).toBeNull();
+    expect(rest.some((s) => s.dest!.x === 14 && s.dest!.y === 10)).toBe(false);
+  });
+
+  it('refuses a group move into a wall', () => {
+    const m = mission();
+    expect(m.orderGroupMove(m.soldiers, m.grid.center({ x: 8, y: 3 }))).toBe('CANNOT MOVE THERE');
+  });
+});
+
+describe('radio chatter', () => {
+  it('a line appears over the speaker and in the comms log, then fades', () => {
+    const m = mission();
+    const s = m.soldiers[0];
+    m.say(s, 'TESTING.', true);
+    expect(s.speech?.text).toBe('TESTING.');
+    expect(m.log.at(-1)?.text).toBe(`${s.def.name.toUpperCase()}: TESTING.`);
+    run(m, SPEECH_TIME + 0.2);
+    expect(s.speech).toBeNull();
+  });
+
+  it('the same kind of line is not repeated straight away, unless it is urgent', () => {
+    const m = mission();
+    const s = m.soldiers[0];
+    const lines = () => m.log.filter((l) => l.text.startsWith(s.def.name.toUpperCase() + ':')).length;
+    m.chatter(s, 'contact', { dir: 'NORTH' });
+    m.chatter(s, 'contact', { dir: 'NORTH' });
+    expect(lines()).toBe(1);
+    m.chatter(s, 'contact', { dir: 'NORTH' }, true);
+    expect(lines()).toBe(2);
+  });
+
+  it('when a soldier goes down, the nearest squadmate calls it', () => {
+    const m = mission();
+    const [down, ...others] = m.soldiers;
+    m.damageSoldier(down, 1e6);
+    expect(others.some((o) => o.speech?.text.includes(down.def.name.toUpperCase()))).toBe(true);
+  });
+});
+
+describe('unpredictable routes', () => {
+  it('flanking attackers detour well off to one side of the squad', () => {
+    const saved = { ...FLANK.chance };
+    FLANK.chance.rusher = 1;
+    try {
+      const m = mission();
+      const c = { x: m.soldiers.reduce((a, s) => a + s.x, 0) / 4, y: m.soldiers.reduce((a, s) => a + s.y, 0) / 4 };
+      let flanked = 0;
+      for (let i = 0; i < 10; i++) {
+        const e = m.spawnEnemy('rusher', ['4'], 1);
+        if (!e.route.length) continue;
+        flanked++;
+        const end = m.grid.center(e.route[e.route.length - 1]);
+        let diff = Math.abs(Math.atan2(end.y - c.y, end.x - c.x) - Math.atan2(e.y - c.y, e.x - c.x)) * (180 / Math.PI);
+        if (diff > 180) diff = 360 - diff;
+        expect(diff).toBeGreaterThan(30);
+      }
+      expect(flanked).toBeGreaterThan(5);
+    } finally {
+      Object.assign(FLANK.chance, saved);
+    }
+  });
+
+  it('nobody gets wedged behind an enemy dug in on their route', () => {
+    const m = mission();
+    m.startNextWave();
+    m.spawnQueue = [];
+    for (const s of m.soldiers) { Object.assign(s, m.grid.center({ x: 10, y: 5 })); s.path = []; } // out of the way
+    const dug = m.spawnEnemy('gunman', ['4'], 1);
+    Object.assign(dug, m.grid.center({ x: 20, y: 10 }), { role: 'dugin', dug: true, route: [], hesitate: 0 });
+    const e = m.spawnEnemy('rusher', ['4'], 1);
+    Object.assign(e, m.grid.center({ x: 16, y: 10 }), { hesitate: 0 });
+    e.route = [17, 18, 19, 20, 21, 22].map((x) => ({ x, y: 10 }));
+    run(m, 6, () => e.route.length === 0);
+    expect(e.route.length).toBe(0);
+    expect(m.grid.tileAt(e.x, e.y)).toEqual({ x: 22, y: 10 }); // walked the whole route, past the dug-in gunman
+  });
+
+  it('a hesitating attacker holds still before advancing', () => {
+    const saved = FLANK.hesitateChance;
+    FLANK.hesitateChance = 1;
+    try {
+      const m = mission();
+      m.startNextWave();
+      m.spawnQueue = [];
+      const e = m.spawnEnemy('rusher', ['4'], 1);
+      e.route = [];
+      e.hesitate = 1;
+      const at = { x: e.x, y: e.y };
+      run(m, 0.5);
+      expect({ x: e.x, y: e.y }).toEqual(at);
+      run(m, 1.5);
+      expect(e.x !== at.x || e.y !== at.y).toBe(true);
+    } finally {
+      FLANK.hesitateChance = saved;
+    }
   });
 });

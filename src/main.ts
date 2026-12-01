@@ -1,4 +1,5 @@
 import Phaser from 'phaser';
+import './ui/textPatch';
 import { GameScene } from './scenes/GameScene';
 import { MenuScene } from './scenes/MenuScene';
 import { LAYOUT } from './ui/layout';

@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { Grid, type MoveMode, type Point } from '../src/core/grid';
 import { MAPS } from '../src/data/map';
+import { Rng } from '../src/core/rng';
 import { validateMap } from '../src/data/validateMap';
+import { TEST_MAP } from './fixtures';
 
-const blockhouse = () => new Grid(MAPS.find((m) => m.id === 'blockhouse')!);
+const blockhouse = () => new Grid(TEST_MAP);
 
 describe('maps', () => {
   for (const map of MAPS) {
@@ -17,6 +19,8 @@ describe('maps', () => {
     expect(g.gridRef({ x: 0, y: 0 })).toBe('A01');
     expect(g.gridRef({ x: 12, y: 3 })).toBe('M04');
     expect(g.gridRef({ x: 27, y: 1 })).toBe('AB02');
+    expect(Grid.columnName(52)).toBe('BA');
+    expect(Grid.columnName(63)).toBe('BL');
   });
 });
 
@@ -85,7 +89,7 @@ function referenceField(g: Grid, sources: Point[], mode: MoveMode): Float32Array
 }
 
 describe('pathfinding', () => {
-  for (const map of MAPS) {
+  for (const map of [TEST_MAP, ...MAPS]) {
     it(`${map.name}: fast distance field matches the reference`, () => {
       const g = new Grid(map);
       for (const mode of ['soldier', 'enemy'] as MoveMode[]) {
@@ -98,6 +102,36 @@ describe('pathfinding', () => {
       }
     });
   }
+
+  it('a path found with the early stop is the same as one walked on the full field', () => {
+    const rng = new Rng(5);
+    for (const map of MAPS) {
+      const g = new Grid(map);
+      for (const mode of ['soldier', 'enemy'] as MoveMode[]) {
+        const open: Point[] = [];
+        for (let y = 0; y < g.height; y++) for (let x = 0; x < g.width; x++) if (g.isWalkable(x, y, mode)) open.push({ x, y });
+        for (let k = 0; k < 12; k++) {
+          const from = open[rng.int(open.length)], to = open[rng.int(open.length)];
+          const full = g.distanceField([to], mode);
+          const walked: Point[] = [];
+          for (let cur = from, n = g.nextStep(full, cur, mode); n; cur = n, n = g.nextStep(full, cur, mode)) walked.push(n);
+          expect(g.findPath(from, to, mode)).toEqual(walked);
+        }
+      }
+    }
+  });
+
+  it('paths notice when something is built or knocked down', () => {
+    const g = blockhouse();
+    const from = { x: 13, y: 10 }, to = { x: 24, y: 10 }; // along the main corridor
+    const before = g.findPath(from, to)!;
+    const block = before[3];
+    g.build(block, 'sandbags');
+    const around = g.findPath(from, to)!;
+    expect(around.some((p) => p.x === block.x && p.y === block.y)).toBe(false);
+    g.damageStructure(block, 1e6); // sandbags destroyed: the tile is open again
+    expect(g.findPath(from, to)).toEqual(before);
+  });
 
   it('soldier paths step tile to tile and never cross walls or windows', () => {
     const g = blockhouse();
@@ -148,5 +182,31 @@ describe('destructible structures', () => {
     g.damageStructure({ x: 4, y: 4 }, 1000);
     expect(g.get(16, 10)).toBe('floor');
     expect(g.get(4, 4)).toBe('ground');
+  });
+});
+
+describe('outdoor terrain', () => {
+  const g = new Grid({ ...TEST_MAP, rows: ['P,=~YR.', '.......'] });
+
+  it('grass and road are ordinary ground with their own look', () => {
+    expect(g.get(1, 0)).toBe('ground');
+    expect(g.surface[0][1]).toBe('grass');
+    expect(g.surface[0][2]).toBe('road');
+    expect(g.isWalkable(1, 0) && g.isWalkable(2, 0)).toBe(true);
+  });
+
+  it('water blocks movement but not sight, and gives no cover', () => {
+    expect(g.isWalkable(3, 0)).toBe(false);
+    expect(g.isWalkable(3, 0, 'enemy')).toBe(false);
+    expect(g.blocksSight(3, 0)).toBe(false);
+    expect(g.coverOf(3, 0)).toBe('none');
+  });
+
+  it('trees and rocks block movement and sight, and give full cover', () => {
+    for (const x of [4, 5]) {
+      expect(g.isWalkable(x, 0)).toBe(false);
+      expect(g.blocksSight(x, 0)).toBe(true);
+      expect(g.coverOf(x, 0)).toBe('full');
+    }
   });
 });

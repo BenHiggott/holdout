@@ -14,8 +14,10 @@ Built with [Phaser 3](https://phaser.io) and TypeScript. It runs in the browser 
    - Set fog of war, then **Deploy**.
 2. **Hold.** Survive the map's waves (8–10). Each one is announced in advance with its type and the entry zones it will come from.
 3. **Take risks for airdrops.** Between waves, supply crates parachute onto open ground outside. A soldier has to walk out and stand on one to open it, and that soldier gets the reward.
-4. **Extract.** After the final wave a helicopter heads for the map's landing zone (marked H).
-   - Get your soldiers onto it before it leaves.
+4. **Extract.** After the final wave, a helicopter is called to the map's landing zone (marked H).
+   - A banner and a countdown panel show when it will arrive (45 seconds), then how long it will wait on the ground (30 seconds).
+   - Soldiers who reach the pad while it's down climb **on board**.
+   - It takes off when time runs out or everyone is aboard. The mission ends once it's out of sight, and anyone still on the ground is **captured**.
    - The enemy keeps coming while you run for it.
    - From wave 3, some Gunmen dig in around the landing zone instead of attacking. They build their own sandbags, and they pile up unless you go out and clear them.
 
@@ -23,12 +25,17 @@ Built with [Phaser 3](https://phaser.io) and TypeScript. It runs in the browser 
 
 | Action | Control |
 | --- | --- |
-| Select soldier | Click them, click their card, or press 1–4 |
-| Move selected soldier | Click a floor tile |
-| Use selected soldier's skill | Q, or click the selected soldier's card again |
-| Switch selected soldier's skill between AUTO and manual | A |
-| Fortify (sandbags, or board up a window) | B, then click a floor tile or a window |
+| Select a soldier | Click them, click their card, or press 1–4 |
+| Select several soldiers | Drag a box around them |
+| Select the whole squad | G |
+| Add a soldier to the selection, or take one out | Shift-click them or their card, or Shift+1–4. Shift-drag adds a box. |
+| Move | Click a floor tile. A group spreads out around that point. Hover first to see where each soldier will stand. |
+| Use the selected soldier's skill | Q, or click their card again (one soldier at a time) |
+| Switch skills between AUTO and manual | A. For a group, this turns AUTO on for all of them if any were off. |
+| Fortify (sandbags, or board up a window) | B, then click a floor tile or a window (one soldier at a time) |
 | Cancel a skill or fortify order, then deselect | Right-click or ESC (once cancels, twice deselects) |
+| Scroll the map | Arrow keys (they work while paused), drag with the middle mouse button, or click or drag on the minimap |
+| Centre the view on the selected soldiers | C, or press a soldier's number twice |
 | Open an airdrop | Move a soldier onto the crate and wait a moment |
 | Pause / resume (you can still give orders while paused) | SPACE |
 | Start the next wave now | ENTER |
@@ -79,23 +86,39 @@ Upgrades show on the soldier's card, e.g. `WPN1 ARM2`. A crate left unopened for
 
 | Map | Waves | What it's about |
 | --- | --- | --- |
-| Blockhouse | 8 | A furnished four-room block, two corridors, a lot of glass |
-| Offices | 8 | Small rooms off crossing corridors, four entrances |
-| Warehouse | 10 | An open hall with shelving aisles and wide loading bays |
-| Farmstead | 8 | A farmhouse and a barn across an open yard |
-| Compound | 10 | A walled yard with firing slits, a central HQ and guard huts |
-| Rail Depot | 8 | A station hall above the tracks, with long carriages as cover |
-| Village | 8 | A street of small cottages around a stone church |
+| Blockhouse | 8 | A furnished four-room block by a crossroads, with woods to the north-west and fields to the east |
+| Offices | 8 | An office block in a city grid, with streets on every side and a car park to the south |
+| Warehouse | 10 | A huge hall with shelving aisles, a container yard and a rail spur |
+| Farmstead | 8 | A farmhouse and a barn among fields, hedgerows, an orchard and a pond |
+| Compound | 10 | A walled yard on open, rocky ground, with firing slits and four gates |
+| Rail Depot | 8 | A station hall above two lines of track, with carriages as cover and a goods yard |
+| Village | 8 | A high street of weak cottages around a stone church, split by a stream with two bridges |
+
+Every map is 64×38 tiles, much bigger than the screen, and most of it is outdoors.
+
+## Finding your way around
+
+- **The minimap** (top right) shows the whole map: your soldiers, the enemies you can see, crates, the next wave's entry zones (pulsing) and the landing zone. Click or drag on it to look somewhere else.
+- **Arrows at the edge of the screen** point to things out of view: your soldiers, crates, the next wave's entry zones, and the landing zone with its countdown.
+- **Grid references** run along the top and left edges. The briefing and the comms log use them, for example "LZ KESTREL AT GRID BG10".
 
 ## Tactics
 
 - Walls and vehicles block movement and sight.
+- Outdoors, trees and rocks block movement and sight, and give full cover. Water blocks movement, but you can see and shoot across it. Grass and roads are open ground.
 - Windows, crates, desks, sandbags and low walls block movement, but you can see and shoot over them.
 - Soldiers **lean out** of cover to fire, so a soldier in a doorway can cover a corridor while the doorframe protects them.
 - Hover over a tile to see its cover. A solid amber bar is **full cover**; a broken bar is **half cover**.
 - **FLANKED** on a unit card means the soldier is being shot at from a side with no cover.
 - Enemies **smash through** windows, boards and sandbags when that's quicker than walking round. Broken windows stay open.
 - Soldiers don't shoot while moving, building or opening a crate.
+- Enemies don't all take the direct route. Some swing wide and come at you from the side, and some hang back for a moment before they advance. A rush won't always come down the obvious lane.
+
+## Radio chatter
+
+Soldiers call out what's happening: contacts and which way they are, kills, being hit, a squadmate going down, crates, the helicopter. Each line appears in a speech bubble over the soldier and in the comms log. Everyone has a few lines of their own, and the same kind of call isn't repeated too often.
+
+The shared lines are in `src/data/chatter.ts`. Each soldier's own lines are under `lines` in `src/data/units.ts`.
 
 ## Fortify and fog of war
 
@@ -116,7 +139,7 @@ You need [Node.js](https://nodejs.org) (version 20 or newer).
 npm install
 npm run dev         # starts a local server, open the link it prints
 npm run build       # type-checks, then produces a playable build in dist/
-npm test            # runs the unit tests (rules, pathfinding, skills, airdrops, extraction)
+npm test            # runs the unit tests (rules, pathfinding, skills, airdrops, extraction, group moves, chatter, flanking)
 npm run check-maps  # checks every map: entry zones and the landing zone must be reachable
 npm run simulate    # plays hands-off missions on every map and reports how far the squad gets
 ```
@@ -141,22 +164,26 @@ The game rules and the display are kept separate. `src/sim/` holds the whole sim
 
 | File | What it holds |
 | --- | --- |
-| `src/data/map.ts` | Every level as text, one character per tile, plus zone names, wave count, landing zone and floor style. |
-| `src/data/units.ts` | Every balance number: the roster, enemies, skills, cover, structures, fortify costs, airdrops and upgrades, extraction, digging in, fog, and wave planning. |
+| `src/data/map.ts` | Every level as text, one character per tile, plus zone names, wave count, landing zone, floor style and briefing. Maps can be any size. |
+| `src/data/units.ts` | Every balance number: the roster, enemies, skills, cover, structures, fortify costs, airdrops and upgrades, extraction, digging in, flanking, fog, and wave planning. |
+| `src/data/chatter.ts` | Radio chatter: the shared lines, how often each kind can repeat, and how long a speech bubble stays up. |
 | `src/data/validateMap.ts` | The map checks used by `check-maps` and the tests. |
-| `src/core/grid.ts` | Tiles, line of sight, cover, destructible structures, pathfinding. |
+| `src/core/grid.ts` | Tiles and ground surfaces, line of sight, cover, destructible structures, pathfinding, grid references. |
 | `src/core/entities.ts` | Soldier, enemy, airdrop, mine and flare state. |
 | `src/core/rng.ts` | The seeded random number generator. |
-| `src/sim/Mission.ts` | One mission's state and rules: orders, waves, airdrops, fortifying, fog of war, extraction. |
-| `src/sim/combat.ts` | Soldiers and enemies each tick: moving, shooting, smashing through, digging in, mines. |
+| `src/sim/Mission.ts` | One mission's state and rules: orders (single and group), waves, airdrops, fortifying, fog of war, radio chatter, extraction. |
+| `src/sim/combat.ts` | Soldiers and enemies each tick: moving, flanking, shooting, smashing through, digging in, mines. |
 | `src/sim/skills.ts` | What each skill does, and the AI that uses them on AUTO. |
 | `src/scenes/MenuScene.ts` | Mission setup: operation list, squad selection, options. |
-| `src/scenes/GameScene.ts` | The mission screen: input, selection, pause. It drives a `Mission`. |
+| `src/scenes/GameScene.ts` | The mission screen: input, selection (single and group), the scrolling camera, pause. It drives a `Mission`. |
 | `src/scenes/settings.ts` | Remembering the player's mission setup. |
-| `src/ui/Renderer.ts` | Everything drawn during a mission: units, effects, HUD. |
-| `src/ui/terrain.ts` | Textured walls, floors, ground, vehicles and the landing pad. |
+| `src/ui/Renderer.ts` | The world during a mission: terrain, units, effects, order previews, speech bubbles, the helicopter. |
+| `src/ui/Hud.ts` | The console around the map: top bar, soldier cards, comms log, the exfil countdown panel, announcements and banners. |
+| `src/ui/Overview.ts` | Finding your way on a big map: the minimap, edge arrows and grid references. |
+| `src/ui/draw.ts`, `src/ui/textPatch.ts` | Small drawing helpers, and a patch that stops Phaser redrawing text that hasn't changed. |
+| `src/ui/terrain.ts` | Textured walls, floors, ground (dirt, grass, road), water, trees, rocks, vehicles and the landing pad. |
 | `src/ui/figures.ts` | Soldier and enemy figures, the helicopter and supply crates. |
 | `src/ui/theme.ts`, `src/ui/layout.ts` | Every colour, the font, and screen layout. |
-| `tests/` | Unit tests (vitest). |
+| `tests/` | Unit tests (vitest). `tests/fixtures.ts` holds a small fixed map, so editing the real maps doesn't break the tests. |
 | `scripts/` | `check-maps` and `simulate`. |
 | `DESIGN.md` | The design vision and roadmap. |

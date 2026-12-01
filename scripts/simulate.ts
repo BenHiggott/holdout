@@ -6,6 +6,7 @@
 //
 // The "player" here is deliberately passive: soldiers hold their start positions and use AUTO
 // skills, and when the extraction helicopter is called they all run for the landing zone.
+// Anyone who hasn't made it aboard when it takes off is captured.
 // That gives a baseline: a real player who fortifies, repositions and collects airdrops should
 // do noticeably better.
 
@@ -23,7 +24,7 @@ const mapIds = !args.get('map') || args.get('map') === 'all' ? MAPS.map((m) => m
 const DT = 1 / 20;
 const TIME_LIMIT = 60 * 40; // seconds of game time before a run is abandoned
 
-interface Result { held: number; outcome: string; extracted: number; dugInAtExfil: number; minutes: number; kills: number }
+interface Result { held: number; outcome: string; extracted: number; captured: number; dugInAtExfil: number; minutes: number; kills: number }
 
 function play(mapId: string, seed: number): Result {
   const map = MAPS.find((m) => m.id === mapId);
@@ -42,9 +43,10 @@ function play(mapId: string, seed: number): Result {
       });
     }
   }
-  const held = m.phase === 'extract' || m.outcome === 'extracted' || m.outcome === 'missed' ? m.map.waves : Math.max(0, m.wave - 1);
+  const reachedExfil = dugInAtExfil >= 0;
   return {
-    held, outcome: m.outcome ?? 'timeout', extracted: m.extractedCount,
+    held: reachedExfil ? m.map.waves : Math.max(0, m.wave - 1),
+    outcome: m.outcome ?? 'timeout', extracted: m.extractedCount, captured: m.soldiers.filter((s) => s.captured).length,
     dugInAtExfil: Math.max(0, dugInAtExfil), minutes: m.missionTime / 60, kills: m.kills,
   };
 }
@@ -53,21 +55,23 @@ const avg = (xs: number[]) => xs.reduce((a, b) => a + b, 0) / (xs.length || 1);
 const pct = (n: number) => `${Math.round(n * 100)}%`.padStart(5);
 
 console.log(`Squad: ${squad.join(', ')}   Runs per map: ${runs}   Seeds: ${seed0}..${seed0 + runs - 1}\n`);
-console.log('MAP          WAVES HELD   EXTRACTED  WIPED  MISSED   SURVIVORS OUT  DUG IN AT EXFIL  MINUTES  KILLS');
+console.log('MAP          WAVES HELD   EXTRACTED  WIPED  CAPTURED   SURVIVORS OUT  LEFT BEHIND  DUG IN AT EXFIL  MINUTES  KILLS');
 const started = Date.now();
 for (const id of mapIds) {
   const results = Array.from({ length: runs }, (_, i) => play(id, seed0 + i));
   const map = MAPS.find((m) => m.id === id)!;
   const share = (o: string) => results.filter((r) => r.outcome === o).length / runs;
   const exfils = results.filter((r) => r.outcome === 'extracted');
+  const reached = results.filter((r) => r.held === map.waves);
   console.log([
     map.name.padEnd(12),
     `${avg(results.map((r) => r.held)).toFixed(1)} / ${map.waves}`.padStart(10),
     pct(share('extracted')).padStart(11),
     pct(share('wiped')).padStart(6),
-    pct(share('missed')).padStart(7),
+    pct(share('captured')).padStart(9),
     (exfils.length ? avg(exfils.map((r) => r.extracted)).toFixed(1) : '-').padStart(14),
-    (exfils.length ? avg(results.filter((r) => r.held === map.waves).map((r) => r.dugInAtExfil)).toFixed(1) : '-').padStart(16),
+    (reached.length ? avg(reached.map((r) => r.captured)).toFixed(1) : '-').padStart(11),
+    (reached.length ? avg(reached.map((r) => r.dugInAtExfil)).toFixed(1) : '-').padStart(16),
     avg(results.map((r) => r.minutes)).toFixed(1).padStart(8),
     avg(results.map((r) => r.kills)).toFixed(0).padStart(6),
   ].join('  '));

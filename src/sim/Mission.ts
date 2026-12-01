@@ -8,16 +8,19 @@ import { Rng } from '../core/rng';
 import { pad2 } from '../core/format';
 import type { MapDef } from '../data/map';
 import {
-  AIRDROP, DIG_IN, ENEMIES, EXTRACTION, FORTIFY, HEAL_BETWEEN_WAVES, LAST_KNOWN_FADE, ROSTER, START_SUPPLIES,
+  AIRDROP, DIG_IN, ENEMIES, EXTRACTION, FLANK, FORTIFY, HEAL_BETWEEN_WAVES, LAST_KNOWN_FADE, ROSTER, START_SUPPLIES,
   SUPPLIES_PER_WAVE, TIME_BETWEEN_WAVES, UPGRADES, VISION_BEYOND_RANGE, planWave, type UpgradeKind, type WavePlan,
 } from '../data/units';
+import { CHATTER, CHATTER_COOLDOWN, KILL_LINE_CHANCE, SPEECH_GAP, SPEECH_TIME, type ChatterKey } from '../data/chatter';
 import { updateEnemy, updateMines, updateSoldier, separateEnemies } from './combat';
 import { autoSkill, executeSkill } from './skills';
 import { dist, sameTile } from './util';
 
 export type Phase = 'setup' | 'wave' | 'intermission' | 'extract' | 'gameover';
 /** How the mission ended. */
-export type Outcome = 'extracted' | 'wiped' | 'missed';
+export type Outcome = 'extracted' | 'wiped' | 'captured';
+/** Where the extraction helicopter is. */
+export type ChopperState = 'none' | 'inbound' | 'landed' | 'departing';
 /** Something the display may want to react to (screen shake, later sounds). */
 export type MissionEvent = { type: 'shake'; duration: number; intensity: number };
 /** An order either succeeds (null) or explains why not, for the hint line. */
@@ -61,9 +64,11 @@ export class Mission {
   supplies = START_SUPPLIES;
   missionTime = 0;
 
-  /** Extraction: seconds until the helicopter lands, then seconds it waits on the ground. */
+  /** Extraction: seconds until the helicopter lands, seconds it waits on the ground, seconds until it's out of sight. */
+  chopper: ChopperState = 'none';
   chopperEta = 0;
   chopperGround = 0;
+  chopperDepart = 0;
 
   fog: boolean;
   /** 1 where at least one soldier (or a flare) can currently see the tile. */
@@ -72,13 +77,13 @@ export class Mission {
 
   /** Enemy pathing: cost from every tile to the nearest soldier. */
   flowField!: Float32Array;
+  private flowKey = '';
   flowTimer = 0;
   visTimer = 0;
   private spawnTimer = 0;
   private dugInLeft = 0;
   private trickleTimer = 0;
   private digInReported = -Infinity;
-  private lastCallout = new Map<Soldier, number>();
 
   constructor(opts: MissionOptions) {
     this.map = opts.map;
@@ -136,6 +141,60 @@ export class Mission {
     const target = this.grid.tileAt(px.x, px.y);
     if (!this.grid.isWalkable(target.x, target.y)) return 'CANNOT MOVE THERE';
     if (this.tileTaken(target, s)) return 'POSITION ALREADY ASSIGNED';
+    return this.moveTo(s, target);
+  }
+
+  /**
+   * Move several soldiers at once. They spread over the nearest free tiles around the point
+   * clicked (closest soldier to each spot), instead of all piling onto one tile.
+   */
+  orderGroupMove(group: Soldier[], px: Point): OrderResult {
+    const squad = group.filter((s) => s.alive);
+    if (squad.length <= 1) return squad.length ? this.orderMove(squad[0], px) : 'NOBODY SELECTED';
+    const g = this.grid;
+    const target = g.tileAt(px.x, px.y);
+    if (!g.isWalkable(target.x, target.y)) return 'CANNOT MOVE THERE';
+
+    const busy = (t: Point) => this.soldiers.some((o) => !squad.includes(o) && o.alive && (
+      (o.dest && o.dest.x === t.x && o.dest.y === t.y) || (o.job && o.job.target.x === t.x && o.job.target.y === t.y)));
+    const spots = this.nearbyFreeTiles(target, squad.length, busy);
+    if (!spots.length) return 'NO ROOM THERE';
+
+    const unassigned = [...squad];
+    let moved = 0, error: OrderResult = null;
+    for (const spot of spots) {
+      const c = g.center(spot);
+      unassigned.sort((a, b) => dist(a, c) - dist(b, c));
+      const s = unassigned.shift()!;
+      const r = this.moveTo(s, spot);
+      if (r) error = r; else moved++;
+    }
+    return moved ? null : error;
+  }
+
+  /** Up to `n` walkable tiles near `from`, nearest first, skipping any that `busy` rules out. */
+  nearbyFreeTiles(from: Point, n: number, busy: (t: Point) => boolean): Point[] {
+    const g = this.grid;
+    const out: Point[] = [];
+    const seen = new Set([from.y * g.width + from.x]);
+    const queue = [from];
+    while (queue.length && out.length < n) {
+      const t = queue.shift()!;
+      if (!busy(t)) out.push(t);
+      if (Math.abs(t.x - from.x) + Math.abs(t.y - from.y) > 8) continue;
+      for (const [ox, oy] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+        const nx = t.x + ox, ny = t.y + oy;
+        if (!g.isWalkable(nx, ny) || seen.has(ny * g.width + nx)) continue;
+        seen.add(ny * g.width + nx);
+        queue.push({ x: nx, y: ny });
+      }
+    }
+    return out;
+  }
+
+  /** Send a soldier to a tile (no checks for other soldiers' spots). */
+  private moveTo(s: Soldier, target: Point): OrderResult {
+    if (!s.alive) return 'THAT SOLDIER CAN\'T ACT';
     const path = this.grid.findPath(this.grid.tileAt(s.x, s.y), target);
     if (!path) return 'NO ROUTE';
     this.cancelJob(s);
@@ -191,9 +250,36 @@ export class Mission {
       e.role = 'dugin';
       e.hold = this.pickHoldTile(e);
       e.holdPath = (e.hold && this.grid.findPath(this.grid.tileAt(e.x, e.y), e.hold)) || [];
+    } else {
+      // not every attacker takes the obvious line: some swing round to a flank, some hang back
+      if (this.rng.chance(FLANK.chance[type] ?? 0)) e.route = this.flankRoute(e);
+      if (this.rng.chance(FLANK.hesitateChance)) e.hesitate = this.rng.range(0, FLANK.hesitateMax[type] ?? 0);
     }
     this.enemies.push(e);
     return e;
+  }
+
+  /** A path to open ground off to one side of the squad, so this enemy arrives from a flank. */
+  flankRoute(e: Enemy): Point[] {
+    const g = this.grid;
+    const squad = this.soldiers.filter((s) => s.alive);
+    if (!squad.length) return [];
+    const c = { x: squad.reduce((a, s) => a + s.x, 0) / squad.length, y: squad.reduce((a, s) => a + s.y, 0) / squad.length };
+    const from = g.tileAt(e.x, e.y);
+    const direct = this.flowField[from.y * g.width + from.x];
+    const approach = Math.atan2(e.y - c.y, e.x - c.x);
+    for (let attempt = 0; attempt < 6; attempt++) {
+      const side = this.rng.chance(0.5) ? 1 : -1;
+      const angle = approach + side * this.rng.range(FLANK.minAngle, FLANK.maxAngle) * (Math.PI / 180);
+      const d = this.rng.range(FLANK.minDist, FLANK.maxDist) * TILE;
+      const want = g.tileAt(c.x + Math.cos(angle) * d, c.y + Math.sin(angle) * d);
+      const spot = this.nearbyFreeTiles(want, 12, () => false).find((t) => g.get(t.x, t.y) === 'ground' && !g.isIndoors(t.x, t.y));
+      if (!spot) continue;
+      const path = g.findPath(from, spot);
+      // a detour, not a tour of the whole map
+      if (path && path.length <= (Number.isFinite(direct) ? direct * 1.8 + 10 : 60)) return path;
+    }
+    return [];
   }
 
   /** Somewhere near the landing zone with cover (or room for sandbags), not already taken. */
@@ -223,13 +309,17 @@ export class Mission {
 
   startExtraction() {
     this.phase = 'extract';
+    this.chopper = 'inbound';
     this.chopperEta = EXTRACTION.chopperEta;
     this.chopperGround = EXTRACTION.groundTime;
+    this.chopperDepart = EXTRACTION.departTime;
     this.trickleTimer = 2;
     this.addLog(`ALL ${this.map.waves} WAVES HELD. EXFIL APPROVED.`, 'warn');
     this.addLog(`CHOPPER INBOUND TO ${this.map.lz} (${this.lzRef}), ETA ${EXTRACTION.chopperEta}S.`, 'warn');
     const n = this.dugInCount;
     if (n) this.addLog(`WARNING: ${n} ${n === 1 ? 'HOSTILE' : 'HOSTILES'} DUG IN AROUND THE LZ.`, 'alert');
+    const caller = this.soldiers.find((s) => s.def.id === 'radio' && s.alive) ?? this.soldiers.find((s) => s.alive);
+    if (caller) this.chatter(caller, 'exfil', {}, true);
   }
 
   private updateExtraction(dt: number) {
@@ -240,37 +330,62 @@ export class Mission {
       this.spawnEnemy(this.rng.chance(0.5) ? 'rusher' : 'gunman', [this.rng.pick([...this.grid.zones.keys()])], this.plan.hpScale);
     }
 
-    if (this.chopperEta > 0) {
+    if (this.chopper === 'inbound') {
       this.chopperEta -= dt;
-      if (this.chopperEta <= 0) this.addLog(`CHOPPER ON THE GROUND AT ${this.map.lz}. ${EXTRACTION.groundTime}S TO DUST OFF.`, 'alert');
+      if (this.chopperEta <= 0) {
+        this.chopper = 'landed';
+        this.addLog(`CHOPPER ON THE GROUND AT ${this.map.lz}. ${EXTRACTION.groundTime}S TO DUST OFF.`, 'alert');
+      }
       return;
     }
-    for (const s of this.soldiers) {
-      if (!s.alive) continue;
-      const t = this.grid.tileAt(s.x, s.y);
-      if (!this.grid.isLz(t.x, t.y)) continue;
-      s.extracted = true;
-      s.path = [];
-      this.cancelJob(s);
-      this.addLog(`${s.def.name.toUpperCase()} IS ON THE CHOPPER.`);
+    if (this.chopper === 'landed') {
+      for (const s of this.soldiers) {
+        if (!s.alive) continue;
+        const t = this.grid.tileAt(s.x, s.y);
+        if (!this.grid.isLz(t.x, t.y)) continue;
+        s.extracted = true;
+        s.path = [];
+        this.cancelJob(s);
+        this.chatter(s, 'aboard', {}, true);
+      }
+      this.chopperGround -= dt;
+      if (!this.soldiers.some((s) => s.alive) || this.chopperGround <= 0) this.startDeparture();
+      return;
     }
-    this.chopperGround -= dt;
-    if (!this.soldiers.some((s) => s.alive) || this.chopperGround <= 0) this.endMission();
+    if (this.chopper === 'departing') {
+      this.chopperDepart -= dt;
+      if (this.chopperDepart <= 0) this.endMission();
+    }
+  }
+
+  /** Dust off: the helicopter lifts and flies away; anyone not aboard is left behind. */
+  private startDeparture() {
+    this.chopper = 'departing';
+    this.chopperDepart = EXTRACTION.departTime;
+    const aboard = this.extractedCount;
+    this.addLog(`DUST OFF. ${aboard} OF ${this.soldiers.length} ON BOARD.`, aboard ? 'warn' : 'alert');
+    for (const s of this.soldiers) if (s.alive) this.chatter(s, 'leftBehind', {}, true);
   }
 
   private endMission() {
     const out = this.extractedCount;
-    const left = this.soldiers.filter((s) => s.alive).length;
-    this.outcome = out > 0 ? 'extracted' : left > 0 ? 'missed' : 'wiped';
+    for (const s of this.soldiers) {
+      if (!s.alive) continue;
+      s.captured = true;
+      s.path = [];
+      this.addLog(`${s.def.name.toUpperCase()} WAS LEFT BEHIND. CAPTURED.`, 'alert');
+    }
+    const captured = this.soldiers.filter((s) => s.captured).length;
+    this.outcome = out > 0 ? 'extracted' : captured > 0 ? 'captured' : 'wiped';
     if (this.outcome === 'extracted') {
       this.score += out * 250;
-      this.addLog(`DUST OFF. ${out} OF ${this.soldiers.length} EXTRACTED.`, 'warn');
-      if (left) this.addLog(`${left} LEFT BEHIND.`, 'alert');
-    } else if (this.outcome === 'missed') {
-      this.addLog('THE CHOPPER LEFT WITHOUT YOU.', 'alert');
+      this.addLog(`CHOPPER IS CLEAR. ${out} OF ${this.soldiers.length} EXTRACTED.`, 'warn');
+    } else if (this.outcome === 'captured') {
+      this.addLog('NOBODY MADE IT ONTO THE CHOPPER.', 'alert');
     } else {
       this.addLog('ALL UNITS LOST.', 'alert');
     }
+    this.chopper = 'none';
     this.phase = 'gameover';
   }
 
@@ -333,26 +448,25 @@ export class Mission {
 
   applyUpgrade(s: Soldier, kind: UpgradeKind) {
     const u = UPGRADES[kind];
-    const name = s.def.name.toUpperCase();
     if (u.max !== undefined) {
       const have = s.upgrades[kind] ?? 0;
       if (have >= u.max) {
         this.supplies += 3;
-        this.addLog(`${name}: ALREADY KITTED OUT. +3 SUPPLIES INSTEAD.`);
+        this.say(s, 'ALREADY KITTED OUT. +3 SUPPLIES INSTEAD.', true);
         return;
       }
       s.upgrades[kind] = have + 1;
       if (kind === 'armour') s.hp += 30;
-      this.addLog(`${name}: ${u.name} (${u.short} ${have + 1}).`, 'warn');
+      this.chatter(s, 'crate', { item: `${u.name} (${u.short} ${have + 1})` }, true, 'warn');
     } else if (kind === 'medkit') {
       for (const o of this.soldiers) if (o.alive) o.hp = o.maxHp;
-      this.addLog(`${name}: MEDKITS. SQUAD FULLY PATCHED UP.`, 'warn');
+      this.say(s, 'MEDKITS! EVERYONE PATCH UP.', true, 'warn');
     } else if (kind === 'supplies') {
       this.supplies += 6;
-      this.addLog(`${name}: +6 SUPPLIES.`, 'warn');
+      this.say(s, '+6 SUPPLIES. LET\'S BUILD.', true, 'warn');
     } else if (kind === 'ammo') {
       for (const o of this.soldiers) o.skillCooldown = 0;
-      this.addLog(`${name}: AMMO AND CHARGES. ALL SKILLS READY.`, 'warn');
+      this.say(s, 'AMMO AND CHARGES. ALL SKILLS READY.', true, 'warn');
     }
     this.blasts.push({ x: s.x, y: s.y, radius: TILE, kind: 'built', life: 0.5, maxLife: 0.5 });
   }
@@ -432,12 +546,12 @@ export class Mission {
     s.job = null;
     if (!valid || blocked) {
       this.supplies += job.cost;
-      this.addLog(`${s.def.name.toUpperCase()}: CAN'T BUILD AT ${this.grid.gridRef(t)}.`);
+      this.say(s, `CAN'T BUILD AT ${this.grid.gridRef(t)}.`, true);
       return;
     }
     this.grid.build(t, job.kind === 'board' ? 'boarded' : 'sandbags');
     this.blasts.push({ x: c.x, y: c.y, radius: TILE * 0.8, kind: 'built', life: 0.5, maxLife: 0.5 });
-    this.addLog(`${s.def.name.toUpperCase()}: ${job.kind === 'board' ? 'WINDOW BOARDED' : 'SANDBAGS PLACED'} AT ${this.grid.gridRef(t)}.`);
+    this.say(s, `${job.kind === 'board' ? 'WINDOW BOARDED' : 'SANDBAGS UP'} AT ${this.grid.gridRef(t)}.`, true);
     this.mapChanged();
   }
 
@@ -488,6 +602,7 @@ export class Mission {
   step(dt: number) {
     if (this.phase === 'gameover') return;
     if (this.phase !== 'setup') this.missionTime += dt;
+    for (const s of this.soldiers) if (s.speech && (s.speech.ttl -= dt) <= 0) s.speech = null;
 
     if (this.phase === 'wave' && this.spawnQueue.length) {
       this.spawnTimer -= dt;
@@ -534,7 +649,8 @@ export class Mission {
 
     this.updateWaveFlow(dt);
 
-    if (!this.soldiers.some((s) => s.alive)) this.endMission();
+    // everyone dead (or everyone left aboard a chopper that hasn't gone yet: that's handled above)
+    if (this.active && !this.soldiers.some((s) => s.alive) && !(this.phase === 'extract' && this.extractedCount > 0)) this.endMission();
   }
 
   /** A wave is over when every attacker is down (dug-in enemies stay behind and wait). */
@@ -561,6 +677,10 @@ export class Mission {
   recomputeFlow() {
     this.flowTimer = 0.4;
     const sources = this.soldiers.filter((s) => s.alive).map((s) => this.grid.tileAt(s.x, s.y));
+    // nothing to redo if no soldier has changed tile and nothing was built or destroyed
+    const key = `${this.grid.version}|${sources.map((t) => `${t.x},${t.y}`).join(' ')}`;
+    if (key === this.flowKey) return;
+    this.flowKey = key;
     this.flowField = this.grid.distanceField(sources, 'enemy');
   }
 
@@ -578,29 +698,52 @@ export class Mission {
     e.hitFlash = 0.08;
     if (e.hp > 0) return;
     this.score += e.def.score + (e.role === 'dugin' ? 15 : 0);
-    if (by) by.kills++;
+    if (!by) return;
+    by.kills++;
+    if (by.alive && this.rng.chance(KILL_LINE_CHANCE)) this.chatter(by, 'kill');
   }
 
   damageSoldier(s: Soldier, amount: number) {
     s.hp = Math.max(0, s.hp - amount);
     s.hurtFlash = 0.15;
-    if (!s.dead) return;
+    if (!s.dead) {
+      const frac = s.hp / s.maxHp;
+      if (frac < 0.35) this.chatter(s, 'hurt');
+      else if (frac < 0.75) this.chatter(s, 'hit');
+      return;
+    }
     s.path = [];
     s.dest = null;
     s.job = null;
     s.leanTarget = null;
+    s.speech = null;
     s.diedAt = this.missionTime;
     this.addLog(`${s.def.name.toUpperCase()} IS DOWN!`, 'alert');
+    const buddy = this.soldiers.filter((o) => o.alive).sort((a, b) => dist(a, s) - dist(b, s))[0];
+    if (buddy) this.chatter(buddy, 'manDown', { name: s.def.name.toUpperCase() }, true);
     this.recomputeFlow();
   }
 
-  /** Occasional radio chatter when a soldier first engages. */
-  callout(s: Soldier, e: Enemy, compassDir: string) {
-    const last = this.lastCallout.get(s) ?? -Infinity;
-    if (this.missionTime - last < 12) return;
-    this.lastCallout.set(s, this.missionTime);
-    const lines = [`CONTACT ${compassDir}!`, `HOSTILE ${compassDir}, ENGAGING.`, `EYES ON, ${compassDir}.`];
-    this.addLog(`${s.def.name.toUpperCase()}: ${this.rng.pick(lines)}`);
+  /**
+   * A soldier says something: it shows over their head and goes in the comms log.
+   * Urgent lines always get through; others wait until the soldier hasn't spoken for a moment.
+   */
+  say(s: Soldier, text: string, urgent = false, level: LogLine['level'] = 'info') {
+    if (!urgent && this.missionTime - s.lastSpoke < SPEECH_GAP) return false;
+    s.speech = { text, ttl: SPEECH_TIME };
+    s.lastSpoke = this.missionTime;
+    this.addLog(`${s.def.name.toUpperCase()}: ${text}`, level);
+    return true;
+  }
+
+  /** Pick a line of the given kind (sometimes one of the soldier's own) and say it. */
+  chatter(s: Soldier, key: ChatterKey, vars: Record<string, string> = {}, urgent = false, level: LogLine['level'] = 'info') {
+    const last = s.chatterAt[key] ?? -Infinity;
+    if (!urgent && this.missionTime - last < CHATTER_COOLDOWN[key]) return;
+    const own = s.def.lines?.[key];
+    let line = this.rng.pick(own && this.rng.chance(0.5) ? own : CHATTER[key]);
+    for (const [k, v] of Object.entries(vars)) line = line.split(`{${k}}`).join(v);
+    if (this.say(s, line, urgent, level)) s.chatterAt[key] = this.missionTime;
   }
 
   reportDigIn() {

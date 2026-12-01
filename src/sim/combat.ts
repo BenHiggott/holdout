@@ -51,7 +51,7 @@ export function updateSoldier(m: Mission, s: Soldier, dt: number) {
   }
   if (!target || !from) { s.leanTarget = null; return; }
 
-  m.callout(s, target, compass(Math.atan2(target.y - s.y, target.x - s.x)));
+  m.chatter(s, target.def.id === 'heavy' ? 'heavy' : 'contact', { dir: compass(Math.atan2(target.y - s.y, target.x - s.x)) });
   s.aim = { x: target.x, y: target.y };
   s.leanTarget = from === s ? null : from;
   if (s.fireTimer > 0) return;
@@ -140,18 +140,37 @@ function attack(m: Mission, e: Enemy, dt: number): boolean {
   return true;
 }
 
+/** Seconds without reaching the next waypoint before an enemy gives up on a route or hold path. */
+const WAYPOINT_GIVE_UP = 4;
+
+/**
+ * Walk an enemy along a tile path. A waypoint counts as reached as soon as the enemy is standing in that
+ * tile, since its centre may be taken by someone dug in. Only the last one is walked to the middle of.
+ * Returns false (and empties the path) once it's used up, something has been built across it, or the
+ * enemy has been stuck for a while: the caller then falls back on its normal behaviour.
+ */
+function walkPath(m: Mission, e: Enemy, path: Point[], dt: number): boolean {
+  const g = m.grid;
+  const here = g.tileAt(e.x, e.y);
+  if (path.length > 1 && path[0].x === here.x && path[0].y === here.y) { path.shift(); e.waypointTime = 0; }
+  const next = path[0];
+  e.waypointTime += dt;
+  if (!next || !g.isWalkable(next.x, next.y) || e.waypointTime > WAYPOINT_GIVE_UP) {
+    path.length = 0;
+    e.waypointTime = 0;
+    return false;
+  }
+  const c = g.center(next);
+  e.facing = Math.atan2(c.y - e.y, c.x - e.x);
+  if (moveTowards(e, c, e.def.speed * TILE * dt)) { path.shift(); e.waypointTime = 0; }
+  return true;
+}
+
 /** Dug-in enemies walk to their spot near the landing zone, throw up sandbags if exposed, and wait. */
 function digIn(m: Mission, e: Enemy, dt: number) {
   if (e.dug) return;
   const g = m.grid;
-  if (e.holdPath.length) {
-    const next = e.holdPath[0];
-    if (!g.isWalkable(next.x, next.y)) { e.holdPath = []; return; }
-    const c = g.center(next);
-    e.facing = Math.atan2(c.y - e.y, c.x - e.x);
-    if (moveTowards(e, c, e.def.speed * TILE * dt)) e.holdPath.shift();
-    return;
-  }
+  if (e.holdPath.length && walkPath(m, e, e.holdPath, dt)) return;
   e.dug = true;
   // face the squad and, with no cover that way, build some
   const here = g.tileAt(e.x, e.y);
@@ -174,6 +193,10 @@ function digIn(m: Mission, e: Enemy, dt: number) {
 /** Walk downhill on the flow field towards the squad, smashing anything destructible in the way. */
 function advanceEnemy(m: Mission, e: Enemy, dt: number) {
   const g = m.grid;
+  // some hang back for a moment, so a wave doesn't arrive as one clump
+  if (e.hesitate > 0) { e.hesitate -= dt; return; }
+  // some take a detour to a flank first
+  if (e.route.length && walkPath(m, e, e.route, dt)) return;
   const here = g.tileAt(e.x, e.y);
   const next = g.isWalkable(here.x, here.y, 'enemy') ? g.nextStep(m.flowField, here, 'enemy') : null;
   if (next && g.isDestructible(next.x, next.y)) {
@@ -197,13 +220,15 @@ export function separateEnemies(m: Mission) {
   for (let i = 0; i < list.length; i++) {
     for (let j = i + 1; j < list.length; j++) {
       const a = list[i], b = list[j];
+      // anyone dug in stays put and lets others squeeze past, so nobody gets wedged against them
+      if (a.dug || b.dug) continue;
       const min = (a.def.radius + b.def.radius) * TILE;
       const dx = b.x - a.x, dy = b.y - a.y;
       const d = Math.hypot(dx, dy);
       if (d === 0 || d >= min) continue;
       const push = (min - d) / 2 / d;
-      if (!a.breaching && !a.dug) nudge(m.grid, a, -dx * push, -dy * push);
-      if (!b.breaching && !b.dug) nudge(m.grid, b, dx * push, dy * push);
+      if (!a.breaching) nudge(m.grid, a, -dx * push, -dy * push);
+      if (!b.breaching) nudge(m.grid, b, dx * push, dy * push);
     }
   }
 }

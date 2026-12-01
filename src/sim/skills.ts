@@ -9,7 +9,6 @@ import { dist, distToSegment } from './util';
 /** Perform a soldier's skill (from a player order or the soldier's own judgement). */
 export function executeSkill(m: Mission, s: Soldier, target?: Point): OrderResult {
   const skill = s.def.skill;
-  const name = s.def.name.toUpperCase();
   if (s.skillCooldown > 0) return `${skill.name.toUpperCase()} IS NOT READY`;
   if (skill.targeted) {
     if (!target) return 'NEEDS A TARGET';
@@ -19,19 +18,19 @@ export function executeSkill(m: Mission, s: Soldier, target?: Point): OrderResul
   switch (skill.kind) {
     case 'overdrive':
       s.overdrive = skill.duration!;
-      m.addLog(`${name}: SUPPRESSING FIRE!`);
+      m.say(s, `SUPPRESSING FIRE!`, true);
       break;
     case 'heal':
       for (const o of m.soldiers) if (o.alive && dist(o, s) <= skill.radius! * TILE) o.hp = Math.min(o.maxHp, o.hp + skill.amount!);
       m.blasts.push({ x: s.x, y: s.y, radius: skill.radius! * TILE, kind: 'heal', life: 0.6, maxLife: 0.6 });
-      m.addLog(`${name}: PATCHING YOU UP.`);
+      m.say(s, `PATCHING YOU UP.`, true);
       break;
     case 'grenade': {
       const r = skill.radius! * TILE;
       for (const e of m.enemies) if (e.alive && dist(e, target!) <= r + e.def.radius * TILE) m.damageEnemy(e, skill.damage!, s);
       m.blasts.push({ x: target!.x, y: target!.y, radius: r, kind: 'explosion', life: 0.5, maxLife: 0.5 });
       m.shake(120, 0.004);
-      m.addLog(`${name}: FRAG OUT!`);
+      m.say(s, `FRAG OUT!`, true);
       break;
     }
     case 'piercing': {
@@ -39,7 +38,7 @@ export function executeSkill(m: Mission, s: Soldier, target?: Point): OrderResul
       for (const e of piercingHits(m, s, end)) m.damageEnemy(e, skill.damage!, s);
       m.tracers.push({ x1: s.x, y1: s.y, x2: end.x, y2: end.y, hostile: false, life: 0.4, maxLife: 0.4, width: 4 });
       s.aim = target!;
-      m.addLog(`${name}: PIERCING ROUND, SEND IT.`);
+      m.say(s, `PIERCING ROUND, SEND IT.`, true);
       break;
     }
     case 'claymore': {
@@ -48,25 +47,25 @@ export function executeSkill(m: Mission, s: Soldier, target?: Point): OrderResul
       const c = m.grid.center(t);
       m.mines.push({ x: c.x, y: c.y, arm: 0.6, damage: skill.damage!, radius: skill.radius! * TILE, owner: s });
       s.aim = c;
-      m.addLog(`${name}: CLAYMORE SET AT ${m.grid.gridRef(t)}.`);
+      m.say(s, `CLAYMORE SET AT ${m.grid.gridRef(t)}.`, true);
       break;
     }
     case 'flashbang': {
       const r = skill.radius! * TILE;
       for (const e of m.enemies) if (e.alive && dist(e, target!) <= r) { e.stunned = skill.duration!; e.breaching = null; }
       m.blasts.push({ x: target!.x, y: target!.y, radius: r, kind: 'flash', life: 0.6, maxLife: 0.6 });
-      m.addLog(`${name}: FLASHBANG OUT!`);
+      m.say(s, `FLASHBANG OUT!`, true);
       break;
     }
     case 'flare':
       m.flares.push({ x: target!.x, y: target!.y, radius: skill.radius! * TILE, life: skill.duration!, maxLife: skill.duration! });
       m.visTimer = 0;
-      m.addLog(`${name}: FLARE UP.`);
+      m.say(s, `FLARE UP.`, true);
       break;
     case 'airdrop': {
       const t = m.grid.tileAt(target!.x, target!.y);
       if (!m.dropTileOk(t)) return 'DROPS NEED OPEN GROUND OUTSIDE, AWAY FROM ENEMY ENTRIES';
-      m.addLog(`${name}: SUPPLY DROP REQUESTED AT ${m.grid.gridRef(t)}.`);
+      m.say(s, `SUPPLY DROP REQUESTED AT ${m.grid.gridRef(t)}.`, true);
       m.scheduleDrop(t, 5);
       break;
     }

@@ -30,22 +30,24 @@ export function drawTerrain(g: Gfx, grid: Grid, floor: FloorStyle): Point[] {
       const px = x * TILE, py = y * TILE;
       if (grid.isDestructible(x, y)) structures.push({ x, y });
       switch (t) {
-        case 'ground': drawGround(g, x, y); break;
+        case 'ground': drawGround(g, grid, x, y); break;
+        case 'water': drawWater(g, grid, x, y); break;
+        case 'tree': case 'rock': drawGround(g, grid, x, y); break; // drawn on top below
         case 'floor': drawFloor(g, x, y, floor); break;
         case 'door': drawFloor(g, x, y, floor); drawDoor(g, grid, x, y); break;
         case 'wall': drawWall(g, grid, x, y, wallStyle); break;
         case 'crate':
-          under(x, y) === 'floor' ? drawFloor(g, x, y, floor) : drawGround(g, x, y);
+          under(x, y) === 'floor' ? drawFloor(g, x, y, floor) : drawGround(g, grid, x, y);
           drawCrate(g, px, py);
           break;
         case 'desk': drawFloor(g, x, y, floor); drawDesk(g, x, y); break;
-        case 'lowwall': drawGround(g, x, y); drawLowWall(g, x, y); break;
+        case 'lowwall': drawGround(g, grid, x, y); drawLowWall(g, x, y); break;
         case 'sandbags':
-          under(x, y) === 'floor' ? drawFloor(g, x, y, floor) : drawGround(g, x, y);
+          under(x, y) === 'floor' ? drawFloor(g, x, y, floor) : drawGround(g, grid, x, y);
           drawSandbags(g, px, py);
           break;
         case 'vehicle':
-          under(x, y) === 'floor' ? drawFloor(g, x, y, floor) : drawGround(g, x, y);
+          under(x, y) === 'floor' ? drawFloor(g, x, y, floor) : drawGround(g, grid, x, y);
           break; // bodies are drawn below, one per vehicle
         case 'window': case 'broken': case 'boarded':
           drawWindow(g, grid, x, y, t, wallStyle);
@@ -56,20 +58,98 @@ export function drawTerrain(g: Gfx, grid: Grid, floor: FloorStyle): Point[] {
   drawShadows(g, grid);
   drawLandingPad(g, grid);
   for (const v of vehicleBlocks(grid)) drawVehicle(g, v);
+  // trees and rocks last, so canopies can spill over neighbouring tiles
+  for (let y = 0; y < grid.height; y++) for (let x = 0; x < grid.width; x++) {
+    const t = grid.get(x, y);
+    if (t === 'tree') drawTree(g, x, y);
+    else if (t === 'rock') drawRock(g, x, y);
+  }
   return structures;
 }
 
 // ───────────────────────────── ground & floors ─────────────────────────────
 
-function drawGround(g: Gfx, x: number, y: number) {
+function drawGround(g: Gfx, grid: Grid, x: number, y: number) {
   const px = x * TILE, py = y * TILE;
-  g.fillStyle(C.ground).fillRect(px, py, TILE, TILE);
-  // grit and scrub
-  for (let k = 0; k < 7; k++) {
-    const hx = hash(x, y, k), hy = hash(y, x, k + 9);
-    g.fillStyle(k % 3 ? C.groundSpeck : C.groundDot, 0.9).fillRect(px + hx * 30, py + hy * 30, k % 4 ? 1 : 2, k % 4 ? 1 : 2);
+  const surface = grid.surface[y]?.[x] ?? 'dirt';
+  if (surface === 'road') { drawRoad(g, grid, x, y); return; }
+  const grass = surface === 'grass';
+  g.fillStyle(grass ? C.grass : C.ground).fillRect(px, py, TILE, TILE);
+  if (grass) {
+    // tufts of grass
+    g.lineStyle(1, C.grassBlade, 0.9);
+    for (let k = 0; k < 6; k++) {
+      const gx = px + 3 + hash(x, y, k) * 26, gy = py + 4 + hash(y, x, k + 3) * 24;
+      g.lineBetween(gx, gy, gx - 1, gy - 3).lineBetween(gx + 2, gy, gx + 3, gy - 3);
+    }
+  } else {
+    // grit and scrub
+    for (let k = 0; k < 7; k++) {
+      const hx = hash(x, y, k), hy = hash(y, x, k + 9);
+      g.fillStyle(k % 3 ? C.groundSpeck : C.groundDot, 0.9).fillRect(px + hx * 30, py + hy * 30, k % 4 ? 1 : 2, k % 4 ? 1 : 2);
+    }
   }
   g.fillStyle(C.groundDot, 0.6).fillRect(px, py, 1, 1); // faint survey grid
+}
+
+function drawRoad(g: Gfx, grid: Grid, x: number, y: number) {
+  const px = x * TILE, py = y * TILE;
+  const road = (xx: number, yy: number) => grid.surface[yy]?.[xx] === 'road' || (!grid.inBounds(xx, yy));
+  g.fillStyle(C.road).fillRect(px, py, TILE, TILE);
+  for (let k = 0; k < 5; k++) g.fillStyle(C.groundSpeck).fillRect(px + hash(x, y, k + 20) * 30, py + hash(y, x, k + 21) * 30, 1, 1);
+  // kerbs where the road meets anything else
+  g.lineStyle(1.5, C.roadEdge);
+  if (!road(x - 1, y)) g.lineBetween(px + 0.5, py, px + 0.5, py + TILE);
+  if (!road(x + 1, y)) g.lineBetween(px + TILE - 0.5, py, px + TILE - 0.5, py + TILE);
+  if (!road(x, y - 1)) g.lineBetween(px, py + 0.5, px + TILE, py + 0.5);
+  if (!road(x, y + 1)) g.lineBetween(px, py + TILE - 0.5, px + TILE, py + TILE - 0.5);
+  // faint tyre tracks along the road's direction
+  g.lineStyle(1, C.roadTrack, 0.6);
+  if (road(x - 1, y) && road(x + 1, y)) g.lineBetween(px, py + 10.5, px + TILE, py + 10.5).lineBetween(px, py + 21.5, px + TILE, py + 21.5);
+  else if (road(x, y - 1) && road(x, y + 1)) g.lineBetween(px + 10.5, py, px + 10.5, py + TILE).lineBetween(px + 21.5, py, px + 21.5, py + TILE);
+}
+
+function drawWater(g: Gfx, grid: Grid, x: number, y: number) {
+  const px = x * TILE, py = y * TILE;
+  g.fillStyle(C.water).fillRect(px, py, TILE, TILE);
+  g.lineStyle(1, C.waterRipple, 0.9);
+  for (let k = 0; k < 3; k++) {
+    const rx = px + 4 + hash(x, y, k + 30) * 18, ry = py + 6 + hash(y, x, k + 31) * 20;
+    g.lineBetween(rx, ry, rx + 4, ry - 1).lineBetween(rx + 4, ry - 1, rx + 8, ry);
+  }
+  // muddy bank where the water meets land
+  const wet = (xx: number, yy: number) => grid.get(xx, yy) === 'water' || !grid.inBounds(xx, yy);
+  g.fillStyle(C.bank);
+  if (!wet(x - 1, y)) g.fillRect(px, py, 3, TILE);
+  if (!wet(x + 1, y)) g.fillRect(px + TILE - 3, py, 3, TILE);
+  if (!wet(x, y - 1)) g.fillRect(px, py, TILE, 3);
+  if (!wet(x, y + 1)) g.fillRect(px, py + TILE - 3, TILE, 3);
+}
+
+function drawTree(g: Gfx, x: number, y: number) {
+  const cx = x * TILE + TILE / 2 + (hash(x, y, 40) - 0.5) * 6, cy = y * TILE + TILE / 2 + (hash(x, y, 41) - 0.5) * 6;
+  const r = 13 + hash(x, y, 42) * 5;
+  g.fillStyle(0x000000, 0.35).fillCircle(cx + 5, cy + 5, r);
+  g.fillStyle(C.treeDark).fillCircle(cx, cy, r);
+  // clumps of leaves catching the light from the top left
+  for (let k = 0; k < 4; k++) {
+    const a = hash(x, y, 43 + k) * Math.PI * 2, d = r * 0.45;
+    g.fillStyle(k % 2 ? C.treeLight : C.treeMid).fillCircle(cx + Math.cos(a) * d - 2, cy + Math.sin(a) * d - 2, r * 0.42);
+  }
+  g.lineStyle(1, C.treeEdge, 0.8).strokeCircle(cx, cy, r);
+}
+
+function drawRock(g: Gfx, x: number, y: number) {
+  const cx = x * TILE + TILE / 2, cy = y * TILE + TILE / 2;
+  const pts: { x: number; y: number }[] = [];
+  for (let k = 0; k < 7; k++) {
+    const a = (k / 7) * Math.PI * 2 + hash(x, y, 50), r = 10 + hash(x, y, 51 + k) * 5;
+    pts.push({ x: cx + Math.cos(a) * r, y: cy + Math.sin(a) * r });
+  }
+  g.fillStyle(0x000000, 0.35).fillPoints(pts.map((p) => ({ x: p.x + 4, y: p.y + 4 })), true);
+  g.fillStyle(C.rock).fillPoints(pts, true);
+  g.fillStyle(C.rockLight).fillPoints(pts.map((p) => ({ x: cx + (p.x - cx) * 0.55 - 2, y: cy + (p.y - cy) * 0.55 - 2 })), true);
+  g.lineStyle(1.25, C.wallEdge, 0.9).strokePoints(pts, true);
 }
 
 function drawFloor(g: Gfx, x: number, y: number, style: FloorStyle) {

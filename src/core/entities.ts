@@ -25,8 +25,15 @@ export class Soldier {
   autoTimer = 0;
   /** Mission time at which this soldier was killed. */
   diedAt = 0;
-  /** Lifted out by the extraction helicopter: safe, and off the map. */
+  /** On the extraction helicopter: safe, and off the map. */
   extracted = false;
+  /** Left behind when the helicopter flew off. */
+  captured = false;
+  /** What the soldier is saying right now (shown over their head). */
+  speech: { text: string; ttl: number } | null = null;
+  lastSpoke = -Infinity;
+  /** When each kind of chatter line was last used (mission time). */
+  chatterAt: Partial<Record<string, number>> = {};
   /** Upgrades picked up from airdrops (count of each). */
   upgrades: Partial<Record<UpgradeKind, number>> = {};
   /** Seconds spent opening the airdrop crate the soldier is standing on. */
@@ -44,7 +51,7 @@ export class Soldier {
   }
 
   /** On the map and able to act (not dead, not already extracted). */
-  get alive() { return this.hp > 0 && !this.extracted; }
+  get alive() { return this.hp > 0 && !this.extracted && !this.captured; }
   get dead() { return this.hp <= 0; }
   get moving() { return this.path.length > 0; }
 
@@ -80,6 +87,12 @@ export class Enemy {
   role: 'assault' | 'dugin' = 'assault';
   hold: Point | null = null;
   holdPath: Point[] = [];
+  /** A detour to a flank before heading for the squad (empty = take the direct route). */
+  route: Point[] = [];
+  /** Seconds to hang back before advancing. */
+  hesitate = 0;
+  /** Seconds spent heading for the current waypoint of a route or hold path (to notice being stuck). */
+  waypointTime = 0;
   dug = false;
   /** Direction the enemy is facing, in radians (for drawing). */
   facing = 0;

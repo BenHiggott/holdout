@@ -30,6 +30,20 @@ export const C = {
   sandbag: 0x3b4044,
   plank: 0x4d5357,
   gridLabel: 0x2e3438,
+  grass: 0x0d100f,
+  grassBlade: 0x232a26,
+  road: 0x15181a,
+  roadEdge: 0x2c3236,
+  roadTrack: 0x0f1113,
+  water: 0x06090b,
+  waterRipple: 0x1d262c,
+  bank: 0x1a1d1c,
+  treeDark: 0x161c19,
+  treeMid: 0x1f2723,
+  treeLight: 0x29332e,
+  treeEdge: 0x3a4540,
+  rock: 0x30353a,
+  rockLight: 0x464c52,
 
   // units
   friendly: 0xc9d0d4, // IFF-tagged friendly markers

@@ -9,7 +9,10 @@ export type TileType =
   | 'ground' | 'floor' | 'door'
   | 'wall' | 'vehicle'
   | 'window' | 'broken' | 'boarded'
-  | 'crate' | 'desk' | 'sandbags' | 'lowwall';
+  | 'crate' | 'desk' | 'sandbags' | 'lowwall'
+  | 'tree' | 'rock' | 'water';
+/** How open ground looks (it all plays the same). */
+export type Surface = 'dirt' | 'grass' | 'road';
 export type Cover = 'full' | 'half' | 'none';
 /** Soldiers can't pass intact obstacles; enemies can, by smashing them first. */
 export type MoveMode = 'soldier' | 'enemy';
@@ -20,15 +23,28 @@ const CHAR_TO_TILE: Record<string, TileType> = {
   '.': 'ground', '_': 'floor', '#': 'wall', 'W': 'window', 'D': 'door',
   'C': 'crate', 'T': 'desk', 'B': 'sandbags', 'L': 'lowwall', 'V': 'vehicle',
   'P': 'floor', 'X': 'ground', '1': 'ground', '2': 'ground', '3': 'ground', '4': 'ground',
+  ',': 'ground', '=': 'ground', 'Y': 'tree', 'R': 'rock', '~': 'water',
 };
+const CHAR_TO_SURFACE: Record<string, Surface> = { ',': 'grass', '=': 'road' };
 
 const WALKABLE = new Set<TileType>(['ground', 'floor', 'door', 'broken']);
-const BLOCKS_SIGHT = new Set<TileType>(['wall', 'vehicle', 'boarded']);
-const FULL_COVER = new Set<TileType>(['wall', 'vehicle', 'boarded']);
+const BLOCKS_SIGHT = new Set<TileType>(['wall', 'vehicle', 'boarded', 'tree', 'rock']);
+const FULL_COVER = new Set<TileType>(['wall', 'vehicle', 'boarded', 'tree', 'rock']);
 const HALF_COVER = new Set<TileType>(['window', 'broken', 'crate', 'desk', 'sandbags', 'lowwall']);
 
 export const ORTHO = [[1, 0], [-1, 0], [0, 1], [0, -1]];
 const DIRS = [[1, 0, 1], [-1, 0, 1], [0, 1, 1], [0, -1, 1], [1, 1, Math.SQRT2], [1, -1, Math.SQRT2], [-1, 1, Math.SQRT2], [-1, -1, Math.SQRT2]];
+const DX = DIRS.map((d) => d[0]), DY = DIRS.map((d) => d[1]), STEP = DIRS.map((d) => d[2]);
+
+/** Everything pathfinding needs to know about each tile, as flat arrays indexed y * width + x. */
+interface MoveTables {
+  version: number;
+  walk: Record<MoveMode, Uint8Array>;
+  /** Broken windows and intact structures: no stepping into or out of these diagonally. */
+  awkward: Uint8Array;
+  /** Extra cost of stepping into the tile (see enterCost). */
+  extra: Float32Array;
+}
 
 /** Binary min-heap of (tile index, cost) pairs for Dijkstra. */
 class MinHeap {
@@ -49,9 +65,13 @@ class MinHeap {
     ids[i] = id; keys[i] = key;
   }
 
-  pop(): [number, number] {
+  /** Key of the entry pop() will return next. */
+  peekKey() { return this.keys[0]; }
+
+  /** Remove and return the id with the smallest key. */
+  pop(): number {
     const { ids, keys } = this;
-    const top: [number, number] = [ids[0], keys[0]];
+    const top = ids[0];
     const lastId = ids.pop()!, lastKey = keys.pop()!;
     const n = ids.length;
     if (n) {
@@ -75,6 +95,8 @@ export class Grid {
   readonly width: number;
   readonly height: number;
   readonly tiles: TileType[][];
+  /** How each open-ground tile looks: dirt, grass or road. */
+  readonly surface: Surface[][];
   /** What a tile turns back into when sandbags on it are destroyed (floor indoors, ground outside). */
   private readonly underlay: TileType[][];
   readonly zones = new Map<string, Point[]>();
@@ -83,8 +105,9 @@ export class Grid {
   readonly lz: Point[] = [];
   /** Remaining health of every destructible structure (window, boarded window, sandbags), keyed by tile index. */
   private readonly hp = new Map<number, number>();
-  /** Bumped whenever a tile changes, so the renderer knows to redraw. */
+  /** Bumped whenever a tile changes, so the renderer knows to redraw and pathfinding rebuilds its tables. */
   version = 0;
+  private moveCache: MoveTables | null = null;
 
   constructor(map: MapDef) {
     const rows = map.rows;
@@ -105,6 +128,12 @@ export class Grid {
       });
     });
     this.underlay = this.tiles.map((row, y) => row.map((t, x) => (t === 'floor' || t === 'door' ? 'floor' : this.looksIndoors(x, y) ? 'floor' : 'ground')));
+    this.surface = rows.map((row) => [...row].map((ch) => CHAR_TO_SURFACE[ch] ?? 'dirt'));
+    // entry zones and the landing zone take on the look of the ground around them (e.g. a road)
+    for (const p of [...this.lz, ...[...this.zones.values()].flat()]) {
+      const around = ORTHO.map(([ox, oy]) => this.surface[p.y + oy]?.[p.x + ox]).filter((v) => v && v !== 'dirt');
+      if (around.length >= 2) this.surface[p.y][p.x] = around[0]!;
+    }
     for (let y = 0; y < this.height; y++) {
       for (let x = 0; x < this.width; x++) {
         const t = this.tiles[y][x];
@@ -157,8 +186,14 @@ export class Grid {
 
   /** Map grid reference for a tile, e.g. "M04". Columns A..Z then AA, AB... */
   gridRef(t: Point): string {
-    const col = t.x < 26 ? String.fromCharCode(65 + t.x) : 'A' + String.fromCharCode(65 + t.x - 26);
-    return col + String(t.y + 1).padStart(2, '0');
+    return Grid.columnName(t.x) + String(t.y + 1).padStart(2, '0');
+  }
+
+  /** Spreadsheet-style column letters: A..Z, AA..AZ, BA... */
+  static columnName(x: number): string {
+    let s = '';
+    for (let n = x; n >= 0; n = Math.floor(n / 26) - 1) s = String.fromCharCode(65 + (n % 26)) + s;
+    return s;
   }
 
   // ───────────────────────────── structures ─────────────────────────────
@@ -275,24 +310,41 @@ export class Grid {
     return 0;
   }
 
-  private canStep(cx: number, cy: number, ox: number, oy: number, mode: MoveMode) {
-    const nx = cx + ox, ny = cy + oy;
-    if (!this.isWalkable(nx, ny, mode)) return false;
-    if (ox && oy) {
-      // Diagonal: no cutting corners, and no climbing through windows or barricades at an angle.
-      if (!this.isWalkable(cx + ox, cy, mode) || !this.isWalkable(cx, cy + oy, mode)) return false;
-      const awkward = (x: number, y: number) => this.get(x, y) === 'broken' || this.isDestructible(x, y);
-      if (awkward(nx, ny) || awkward(cx, cy)) return false;
+  /** Walkability and step costs for every tile, rebuilt only when the map changes. */
+  private moveTables(): MoveTables {
+    if (this.moveCache?.version === this.version) return this.moveCache;
+    const W = this.width, n = W * this.height;
+    const soldier = new Uint8Array(n), enemy = new Uint8Array(n), awkward = new Uint8Array(n), extra = new Float32Array(n);
+    for (let y = 0; y < this.height; y++) {
+      for (let x = 0; x < W; x++) {
+        const i = y * W + x;
+        soldier[i] = this.isWalkable(x, y, 'soldier') ? 1 : 0;
+        enemy[i] = this.isWalkable(x, y, 'enemy') ? 1 : 0;
+        awkward[i] = this.get(x, y) === 'broken' || this.isDestructible(x, y) ? 1 : 0;
+        extra[i] = this.enterCost(x, y);
+      }
     }
+    return (this.moveCache = { version: this.version, walk: { soldier, enemy }, awkward, extra });
+  }
+
+  private canStep(walk: Uint8Array, awkward: Uint8Array, cx: number, cy: number, ox: number, oy: number) {
+    const W = this.width, nx = cx + ox, ny = cy + oy;
+    if (nx < 0 || ny < 0 || nx >= W || ny >= this.height || !walk[ny * W + nx]) return false;
+    // Diagonal: no cutting corners, and no climbing through windows or barricades at an angle.
+    if (ox && oy && (!walk[cy * W + nx] || !walk[ny * W + cx] || awkward[ny * W + nx] || awkward[cy * W + cx])) return false;
     return true;
   }
 
   /**
    * Cost to travel from every tile to the nearest source tile.
    * Enemies walk "downhill" on this to reach the squad; soldiers use it to walk to an ordered tile.
+   * With `stopAt` (a tile index) it stops once that tile's cost is final: every tile cheaper than it
+   * is final too, so walking downhill from it gives exactly the path a full field would.
    */
-  distanceField(sources: Point[], mode: MoveMode): Float32Array {
+  distanceField(sources: Point[], mode: MoveMode, stopAt = -1): Float32Array {
     const W = this.width, H = this.height;
+    const { walk: walks, awkward, extra } = this.moveTables();
+    const walk = walks[mode];
     const dist = new Float32Array(W * H).fill(Infinity);
     const open = new MinHeap();
     for (const s of sources) {
@@ -301,16 +353,18 @@ export class Grid {
       open.push(s.y * W + s.x, 0);
     }
     while (open.size) {
-      const [cur, d] = open.pop();
+      const d = open.peekKey();
+      const cur = open.pop();
       // stale entry: a shorter route was already found (dist is float32, so allow for rounding)
       if (d > dist[cur] + 1e-3) continue;
+      if (cur === stopAt) break;
       const cx = cur % W, cy = (cur / W) | 0;
       // A unit on the neighbour tile would step *into* cur, so cur's entry cost applies.
-      const extra = this.enterCost(cx, cy);
-      for (const [ox, oy, cost] of DIRS) {
-        if (!this.canStep(cx, cy, ox, oy, mode)) continue;
-        const ni = (cy + oy) * W + cx + ox;
-        const nd = d + cost + extra;
+      const enter = extra[cur];
+      for (let k = 0; k < 8; k++) {
+        if (!this.canStep(walk, awkward, cx, cy, DX[k], DY[k])) continue;
+        const ni = (cy + DY[k]) * W + cx + DX[k];
+        const nd = d + STEP[k] + enter;
         if (nd < dist[ni]) { dist[ni] = nd; open.push(ni, nd); }
       }
     }
@@ -320,12 +374,13 @@ export class Grid {
   /** The neighbouring tile that is closest to the field's source (one step downhill). */
   nextStep(field: Float32Array, from: Point, mode: MoveMode): Point | null {
     const W = this.width;
+    const { walk, awkward } = this.moveTables();
     let best: Point | null = null;
     let bestD = field[from.y * W + from.x];
     for (let oy = -1; oy <= 1; oy++) {
       for (let ox = -1; ox <= 1; ox++) {
         if (!ox && !oy) continue;
-        if (!this.canStep(from.x, from.y, ox, oy, mode)) continue;
+        if (!this.canStep(walk[mode], awkward, from.x, from.y, ox, oy)) continue;
         const d = field[(from.y + oy) * W + from.x + ox];
         if (d < bestD) { bestD = d; best = { x: from.x + ox, y: from.y + oy }; }
       }
@@ -335,8 +390,8 @@ export class Grid {
 
   /** Full tile path from `from` to `to` (excluding `from`), or null if unreachable. */
   findPath(from: Point, to: Point, mode: MoveMode = 'soldier'): Point[] | null {
-    if (!this.isWalkable(to.x, to.y, mode)) return null;
-    const field = this.distanceField([to], mode);
+    if (!this.isWalkable(to.x, to.y, mode) || !this.inBounds(from.x, from.y)) return null;
+    const field = this.distanceField([to], mode, from.y * this.width + from.x);
     if (field[from.y * this.width + from.x] === Infinity) return null;
     const path: Point[] = [];
     let cur = from;

@@ -1,4 +1,5 @@
 import type { Rng } from '../core/rng';
+import type { ChatterKey } from './chatter';
 
 // UNIT & ENEMY DEFINITIONS
 // All balance numbers live here. Distances are in tiles, times in seconds.
@@ -44,6 +45,8 @@ export interface SoldierDef {
   buildSpeed?: number; // fortification work speed multiplier
   fortifyDiscount?: number; // supplies saved per fortification
   trait?: string; // shown on the squad screen
+  /** Personal lines, used some of the time instead of the generic ones in chatter.ts. */
+  lines?: Partial<Record<ChatterKey, string[]>>;
 }
 
 export interface EnemyDef {
@@ -65,6 +68,7 @@ export const ROSTER: SoldierDef[] = [
   {
     id: 'rifleman', name: 'Hale', role: 'Rifleman', code: 'RFL', weapon: 'rifle',
     bio: 'Twelve years in. Steady, dependable, never first to panic.',
+    lines: { kill: ['STEADY. ONE DOWN.'], hurt: ['JUST A SCRATCH. KEEP GOING.'] },
     maxHp: 100, speed: 3.2, range: 9, damage: 18, fireInterval: 0.5, accuracy: 0.8,
     skill: {
       kind: 'grenade', name: 'Frag Grenade', targeted: true,
@@ -75,6 +79,7 @@ export const ROSTER: SoldierDef[] = [
   {
     id: 'gunner', name: 'Brick', role: 'Machine Gunner', code: 'MG', weapon: 'lmg',
     bio: 'Carries the gun nobody else wants to carry. Likes it that way.',
+    lines: { contact: ['KEEP \'EM COMING, {dir}!'], kill: ['NEXT!'] },
     maxHp: 140, speed: 2.4, range: 8, damage: 9, fireInterval: 0.14, accuracy: 0.5,
     skill: {
       kind: 'overdrive', name: 'Suppressing Fire', targeted: false,
@@ -85,6 +90,7 @@ export const ROSTER: SoldierDef[] = [
   {
     id: 'sniper', name: 'Vega', role: 'Sniper', code: 'SNP', weapon: 'sniper',
     bio: 'Patient to a fault. Counts shots, not kills.',
+    lines: { kill: ['ONE SHOT.', 'CONFIRMED.'], contact: ['TARGET {dir}. TRACKING.'] },
     maxHp: 70, speed: 3.0, range: 14, damage: 65, fireInterval: 1.6, accuracy: 0.95,
     skill: {
       kind: 'piercing', name: 'Piercing Round', targeted: true,
@@ -95,6 +101,7 @@ export const ROSTER: SoldierDef[] = [
   {
     id: 'medic', name: 'Doc', role: 'Medic', code: 'MED', weapon: 'pistol',
     bio: 'Former paramedic. Never stops talking while working.',
+    lines: { manDown: ['{name}! STAY WITH ME!'], hit: ['HEY! I\'M THE MEDIC!'] },
     maxHp: 90, speed: 3.4, range: 7, damage: 12, fireInterval: 0.6, accuracy: 0.7,
     skill: {
       kind: 'heal', name: 'Patch Up', targeted: false,
@@ -105,6 +112,7 @@ export const ROSTER: SoldierDef[] = [
   {
     id: 'engineer', name: 'Kowalski', role: 'Combat Engineer', code: 'ENG', weapon: 'rifle',
     bio: 'Can make a wall out of anything. Has done, more than once.',
+    lines: { built: ['THAT\'LL HOLD. PROBABLY.', 'BUILT TO LAST. ISH.'] },
     maxHp: 110, speed: 3.0, range: 7, damage: 14, fireInterval: 0.55, accuracy: 0.7,
     buildSpeed: 2, fortifyDiscount: 1, trait: 'Builds twice as fast, and fortifications cost 1 less.',
     skill: {
@@ -116,6 +124,7 @@ export const ROSTER: SoldierDef[] = [
   {
     id: 'breacher', name: 'Ortiz', role: 'Breacher', code: 'BRC', weapon: 'shotgun',
     bio: 'First through every door. Shotgun, no subtlety.',
+    lines: { contact: ['COME CLOSER, {dir}. CLOSER...'], kill: ['TOO CLOSE, PAL.'] },
     maxHp: 130, speed: 3.3, range: 4.5, damage: 30, fireInterval: 0.85, accuracy: 0.9,
     trait: 'Shotgun: short range, heavy damage.',
     skill: {
@@ -127,6 +136,7 @@ export const ROSTER: SoldierDef[] = [
   {
     id: 'scout', name: 'Reyes', role: 'Scout', code: 'SCT', weapon: 'rifle',
     bio: 'Quietest person in any room. Sees everything twice.',
+    lines: { contact: ['I SEE THEM. {dir}.'], exfil: ['LZ\'S THIS WAY. FOLLOW ME.'] },
     maxHp: 85, speed: 4.2, range: 9, damage: 15, fireInterval: 0.45, accuracy: 0.8,
     visionBonus: 5, trait: 'Fast, and sees 5 tiles further through the fog.',
     skill: {
@@ -138,6 +148,7 @@ export const ROSTER: SoldierDef[] = [
   {
     id: 'radio', name: 'Sparks', role: 'Radio Operator', code: 'RTO', weapon: 'rifle',
     bio: 'Knows every pilot by voice. They answer when Sparks calls.',
+    lines: { exfil: ['THAT\'S DUSTY ON THE NET. CHOPPER\'S COMING!'], aboard: ['GOOD TO SEE YOU, DUSTY!'] },
     maxHp: 95, speed: 3.2, range: 8, damage: 15, fireInterval: 0.5, accuracy: 0.75,
     trait: 'Can call in extra airdrops.',
     skill: {
@@ -251,6 +262,7 @@ export const UPGRADES: Record<UpgradeKind, { name: string; short: string; weight
 export const EXTRACTION = {
   chopperEta: 45, // seconds until it lands
   groundTime: 30, // seconds it waits on the ground before leaving
+  departTime: 6, // seconds from dust off until it is out of sight (the mission ends then)
   trickleInterval: 3.5, // a fresh enemy arrives this often while you're extracting
 };
 
@@ -259,6 +271,22 @@ export const EXTRACTION = {
 export const DIG_IN = {
   fromWave: 3,
   radius: 7, // tiles from the landing zone they may dig in
+};
+
+// UNPREDICTABLE ROUTES: some attackers swing out to a flank instead of taking the shortest
+// path, and some hang back for a moment before advancing, so a wave doesn't arrive as one clump.
+export const FLANK = {
+  /** Chance per enemy type of taking a flanking route. */
+  chance: { rusher: 0.45, gunman: 0.3, heavy: 0.15 } as Record<string, number>,
+  /** The flanking waypoint is this far round from the direct approach (degrees)... */
+  minAngle: 50,
+  maxAngle: 110,
+  /** ...and this far from the squad (tiles). */
+  minDist: 6,
+  maxDist: 12,
+  /** Chance of hesitating at the start, and for at most how long (seconds). */
+  hesitateChance: 0.4,
+  hesitateMax: { rusher: 2.5, gunman: 1.5, heavy: 0.6 } as Record<string, number>,
 };
 
 export type WaveKind = 'MIXED' | 'ASSAULT' | 'FIREFIGHT' | 'HEAVY' | 'ALL SIDES';

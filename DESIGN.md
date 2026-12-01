@@ -17,25 +17,31 @@ A 2D top-down tactical survival shooter. The player is a **commander**, not a sh
   - Walls, floors and vehicles are procedurally textured: brick, concrete block or stone; tile, concrete or plank.
   - Colours live in `src/ui/theme.ts`. Drawing lives in `src/ui/` (Renderer, terrain, figures).
 
-## Current prototype (v0.5)
+## Current prototype (v0.7)
 - **Mission setup:**
   - An operations list with a large map preview showing the squad start, enemy entries and landing zone.
   - Squad selection: 4 from a roster of 8, each with stats, skill, trait and a line of background.
   - A per-soldier AUTO skill toggle, a fog of war toggle, and Deploy.
-- **Seven maps,** each a text layout in `src/data/map.ts` with four named entry zones, a wave count (8–10), a named landing zone (X tiles) and a floor style.
-  - BLOCKHOUSE: the original block, furnished. Two corridors and a lot of glass.
-  - OFFICES: small rooms off two crossing corridors. Four entrances, short sightlines.
-  - WAREHOUSE: an open hall with shelving aisles, wide loading bays, and an office block with an interior window.
-  - FARMSTEAD: a farmhouse and a barn across an open yard with low stone walls.
-  - COMPOUND: a walled yard with firing slits, a central HQ, two guard huts, and four gates.
-  - RAIL DEPOT: a station hall above the tracks. Parked carriages form long walls of cover with gaps.
-  - VILLAGE: a street of weak cottages around a stone church.
+- **Seven maps,** each a text layout in `src/data/map.ts` with four named entry zones, a wave count (8–10), a named landing zone (X tiles), a floor style and a briefing.
+  - Every map is 64×38 tiles, much bigger than the 40×22 screen. The buildings sit in a lot of outdoor space: grass, roads, trees and rocks (full cover, block sight) and water (blocks movement, not sight).
+  - BLOCKHOUSE: the original block, furnished, by a crossroads. Woods to the north-west, fields and the LZ to the east.
+  - OFFICES: small rooms off two crossing corridors, in a city grid with a car park to the south.
+  - WAREHOUSE: an open hall with shelving aisles and loading bays, a container yard and a rail spur.
+  - FARMSTEAD: a farmhouse and a barn among fields, hedgerows, an orchard and a pond.
+  - COMPOUND: a walled yard with firing slits, a central HQ, two guard huts and four gates, on open rocky ground.
+  - RAIL DEPOT: a station hall above two lines of track. Parked carriages form long walls of cover with gaps.
+  - VILLAGE: a high street of weak cottages around a stone church. A stream crosses the map with two bridges.
+- **Getting around a big map:** the camera scrolls (arrow keys, middle-drag, minimap). A minimap, arrows at the screen edge (soldiers, crates, entry zones, the LZ with its countdown) and grid references along the edges keep you oriented.
+- **Commanding a group:** drag a box, Shift-click, or press G for the whole squad. A group move spreads the soldiers over separate tiles around the point clicked, each going to the nearest free spot, and the preview shows where each will stand.
 - **Mission structure:**
   - Setup, then a fixed number of waves, then extraction.
   - Each wave has a type (Mixed, Assault, Firefight, Heavy, All Sides) and named entry zones, announced in advance.
-  - After the final wave, a helicopter flies to the landing zone (45s), lands, and waits 30s.
-  - Soldiers who step onto the LZ while it is down are extracted. Fresh enemies keep arriving throughout.
-  - The result is Mission Complete (with how many got out), Extraction Failed, or Squad Lost.
+- **Extraction:**
+  - After the final wave, the helicopter is called. A banner announces it, and a countdown panel shows the time to arrival (45s), then the time left on the ground (30s).
+  - Soldiers who step onto the LZ while it is down go **on board**. Their cards say ON BOARD until it is safely away.
+  - It takes off when time runs out or everyone is aboard. The camera follows it, and the mission ends only when it is off the screen. Anyone still on the ground shouts after it and is **captured**.
+  - Fresh enemies keep arriving throughout.
+  - The result is Mission Complete (with how many got out and how many were captured), Extraction Failed (nobody made it aboard), or Squad Lost.
 - **Digging in:** from wave 3, one or more Gunmen per wave head for the landing zone instead of the squad.
   - They take positions with cover, or build sandbags where there is none, and wait.
   - They don't count towards clearing a wave, so they accumulate.
@@ -62,6 +68,15 @@ A 2D top-down tactical survival shooter. The player is a **commander**, not a sh
   - Rusher: fast, melee
   - Gunman: ranged. Pushes forward periodically, or digs in by the landing zone.
   - Heavy: slow tank
+
+  Enemies are less predictable than a straight rush:
+  - Some swing out to one side before closing in: 45% of Rushers, 30% of Gunmen, 15% of Heavies. They come from 50–110° off the direct approach, through open ground 6–12 tiles from the squad.
+  - Some hesitate for a moment after arriving, so a wave arrives staggered.
+  - The numbers are in `FLANK`.
+- **Radio chatter:** soldiers call out contacts with a compass direction, Heavies, kills, being hit, a squadmate going down, crates, fortifications and the helicopter.
+  - Each line shows in a speech bubble over the soldier and in the comms log.
+  - Each kind of line has its own cooldown, and there is a short gap between any two lines. Urgent lines (skills, man down, extraction) skip the gap.
+  - Every soldier has some personal lines alongside the shared ones (`src/data/chatter.ts`, `lines` in the roster).
 - **Fortify:** a soldier spends supplies and a few seconds of work to place sandbags or board up a window. Supplies start at 8, with +4 per wave cleared.
 - **Fog of war:** only what the squad (and flares) can see is shown, with muzzle-flash reveals, noise pings and last-known-position markers. F toggles it.
 
@@ -92,8 +107,8 @@ A 2D top-down tactical survival shooter. The player is a **commander**, not a sh
    - Persistent soldiers who gain experience and carry upgrades between missions.
    - Wounded and killed soldiers who stay gone, and recruiting replacements.
    - Loadouts on the setup screen.
-4. **Bigger maps,** with multi-building layouts and a scrolling camera.
-5. **Characters:** expand the roster bios into backstories, barks and dialogue, and a story mode.
+4. **Intel upgrades.** "Satellite Coverage" would show enemies who are outdoors, even through the fog. It hooks into `Mission.updateVisibility`, which already decides what the squad can see. Others: UAV sweeps, motion sensors on entry routes.
+5. **Characters:** expand the roster bios and chatter into backstories and dialogue, and a story mode.
 6. **Art and audio:** more figure detail and animation, ambient audio and music.
 7. **Steam:** desktop packaging, saves, settings, achievements.
 
@@ -101,26 +116,29 @@ A 2D top-down tactical survival shooter. The player is a **commander**, not a sh
 - Balance numbers belong in `src/data/units.ts`, not inline in game logic.
 - Game rules belong in `src/sim/` and must not import Phaser or touch the browser. Anything the display needs to react to, such as screen shake, goes out through `Mission.events`.
 - All randomness in the simulation goes through `mission.rng`, never `Math.random`, so seeded runs repeat exactly.
-- Levels are text maps, 40×22, with the legend at the top of `map.ts`. Run `npm run check-maps` after editing a map.
+- Levels are text maps with the legend at the top of `map.ts`. They are 64×38 at the moment, but any size works. Run `npm run check-maps` after editing a map.
+- The tests use their own small map (`tests/fixtures.ts`), so editing the real maps doesn't break them.
 - Before committing, run `npm run build` (it type-checks first) and `npm test`.
 - After a balance change, run `npm run simulate` and compare against the baseline below.
 - Automated browser tests can fast-forward a mission by setting `scene.speed` (1–8 simulation steps per frame) on the Game scene.
 
 ## Balance baseline
 
-These are hands-off results: the default squad holds its start positions with AUTO skills, then runs for the landing zone. They are from `npm run simulate -- --runs 8`, seeds 1–8. A real player who fortifies, repositions and collects airdrops should beat them comfortably.
+These are hands-off results: the default squad holds its start positions with AUTO skills, then runs for the landing zone as soon as the helicopter is called. They are from `npm run simulate -- --runs 20`, seeds 1–20, which takes under a minute. A real player who fortifies, repositions, collects airdrops and clears dug-in enemies should beat them comfortably.
 
-| Map | Waves held | Extracted | Wiped |
-| --- | --- | --- | --- |
-| Blockhouse | 5.8 / 8 | 0% | 100% |
-| Offices | 8.0 / 8 | 100% | 0% |
-| Warehouse | 9.3 / 10 | 50% | 50% |
-| Farmstead | 4.3 / 8 | 0% | 100% |
-| Compound | 6.3 / 10 | 0% | 100% |
-| Rail Depot | 7.5 / 8 | 63% | 38% |
-| Village | 6.5 / 8 | 0% | 100% |
+| Map | Waves held | Extracted | Wiped | Dug in at exfil |
+| --- | --- | --- | --- | --- |
+| Blockhouse | 7.3 / 8 | 15% | 85% | 11.8 |
+| Offices | 8.0 / 8 | 100% | 0% | 10.0 |
+| Warehouse | 10.0 / 10 | 15% | 85% | 15.9 |
+| Farmstead | 6.3 / 8 | 5% | 95% | 11.5 |
+| Compound | 7.5 / 10 | 0% | 100% | 18.0 |
+| Rail Depot | 8.0 / 8 | 95% | 5% | 7.5 |
+| Village | 7.5 / 8 | 60% | 40% | 9.5 |
+
+Nobody was captured in these runs: the hands-off squad heads for the pad the moment the helicopter is called, so it either all gets aboard or dies on the way.
 
 What the numbers suggest:
-- Offices is too forgiving, because its central crossroads start covers all four corridors.
-- Farmstead is the harshest.
-- Rail Depot builds up the most dug-in enemies (about 10 by extraction).
+- The bigger maps made holding easier. Enemies have further to come, so they are under fire for longer, and the hands-off squad now holds every wave on three of the seven maps.
+- Extraction is now where missions are lost. By the time the helicopter is called, 8–18 enemies are dug in around the landing zone, and a squad that never clears them gets cut down on the way to the pad.
+- Offices and Rail Depot are the most forgiving. Compound is the harshest: 18 dug in, and never extracted.

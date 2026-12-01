@@ -18,13 +18,14 @@ const OPS_Y = 96;
 const ROW_H = 42;
 const LIST_W = 300;
 const PREVIEW_X = PAD + LIST_W + 20;
-const MINI = 12; // pixels per tile in the big preview
+const PREVIEW_W = 480, PREVIEW_H = 264; // the big map preview; each map is scaled to fit
 const ROSTER_Y = 448;
 const CARD_GAP = 8;
 const CARD_W = (W - PAD * 2 - CARD_GAP * (ROSTER.length - 1)) / ROSTER.length;
 const CARD_H = 300;
 
 const MINI_COLORS: Partial<Record<TileType, number>> = {
+  tree: 0x26302b, rock: 0x4a4f54, water: 0x0b1418,
   ground: 0x0a0c0d, floor: 0x1c2024, door: 0x2c3236, wall: 0x6d747a, vehicle: 0x50575c,
   window: 0xa9b2b8, crate: 0x41474c, desk: 0x41474c, sandbags: 0x41474c, lowwall: 0x41474c,
 };
@@ -37,6 +38,7 @@ export class MenuScene extends Phaser.Scene {
   private hover: string | null = null;
   private grids: Grid[] = [];
   private gfx!: Phaser.GameObjects.Graphics;
+  private preview!: Phaser.GameObjects.RenderTexture;
   private rows: Rect[] = [];
   private cards: Rect[] = [];
   private autoChips: Rect[] = [];
@@ -63,7 +65,8 @@ export class MenuScene extends Phaser.Scene {
     this.autoChips = [];
     this.cameras.main.setBackgroundColor(hex(C.bg));
 
-    this.gfx = this.add.graphics();
+    this.preview = this.add.renderTexture(PREVIEW_X, OPS_Y, PREVIEW_W, PREVIEW_H).setOrigin(0, 0).setDepth(0);
+    this.gfx = this.add.graphics().setDepth(1);
     this.buildText();
     this.drawScanlines();
     this.cameras.main.postFX?.addVignette(0.5, 0.5, 0.95, 0.35);
@@ -126,7 +129,7 @@ export class MenuScene extends Phaser.Scene {
   private buildText() {
     this.text(PAD, 13, 'HOLDOUT', 18, C.text);
     this.text(PAD + 96, 17, '//  TACTICAL DEFENCE COMMAND  //  MISSION SETUP', 13, C.textDim);
-    this.text(W - PAD, 17, 'PROTOTYPE BUILD 0.6', 11, C.textFaint).setOrigin(1, 0);
+    this.text(W - PAD, 17, 'PROTOTYPE BUILD 0.7', 11, C.textFaint).setOrigin(1, 0);
 
     // operations list
     this.text(PAD, OPS_Y - 26, 'SELECT OPERATION', 12, C.accent);
@@ -141,13 +144,13 @@ export class MenuScene extends Phaser.Scene {
     });
 
     // selected operation details
-    const dx = PREVIEW_X + 40 * MINI + 20, dw = W - PAD - dx;
+    const dx = PREVIEW_X + PREVIEW_W + 20, dw = W - PAD - dx;
     this.t.mapName = this.text(dx, OPS_Y - 4, '', 22, C.accent);
     this.t.mapBrief = this.text(dx, OPS_Y + 30, '', 12, C.text, { wordWrap: { width: dw }, lineSpacing: 4 });
     this.text(dx, OPS_Y + 108, 'ENTRY ZONES', 9, C.textFaint);
     this.t.mapZones = this.text(dx, OPS_Y + 122, '', 11, C.text, { lineSpacing: 4 });
     this.t.mapFacts = this.text(dx, OPS_Y + 200, '', 11, C.textDim, { lineSpacing: 5 });
-    const ly = OPS_Y + 22 * MINI + 8;
+    const ly = OPS_Y + PREVIEW_H + 8;
     this.text(PREVIEW_X + 14, ly, 'YOUR SQUAD', 9, C.textDim);
     this.text(PREVIEW_X + 126, ly, 'ENEMY ENTRY', 9, C.textDim);
     this.text(PREVIEW_X + 244, ly, 'EXTRACTION LZ', 9, C.textDim);
@@ -177,8 +180,8 @@ export class MenuScene extends Phaser.Scene {
     const by = H - 70;
     this.fogButton = { x: PAD, y: by, w: 220, h: 48 };
     this.t.fog = this.text(PAD + 16, by + 16, '', 13, C.text);
-    this.text(PAD + 244, by + 9, 'IN MISSION:  CLICK SELECT & MOVE  //  RIGHT-CLICK DESELECT  //  Q SKILL  //  A AUTO', 11, C.textDim);
-    this.text(PAD + 244, by + 27, 'B FORTIFY  //  SPACE PAUSE  //  F FOG  //  WALK ONTO AIRDROPS TO OPEN THEM', 11, C.textDim);
+    this.text(PAD + 244, by + 9, 'IN MISSION:  CLICK OR DRAG A BOX TO SELECT  //  G WHOLE SQUAD  //  ARROWS SCROLL  //  Q SKILL  //  A AUTO', 11, C.textDim);
+    this.text(PAD + 244, by + 27, 'B FORTIFY  //  SPACE PAUSE  //  F FOG  //  RIGHT-CLICK DESELECT  //  WALK ONTO AIRDROPS TO OPEN THEM', 11, C.textDim);
     this.t.message = this.text(W / 2, by - 20, '', 12, C.accent).setOrigin(0.5);
     this.deployButton = { x: W - PAD - 280, y: by, w: 280, h: 48 };
     this.t.deploy = this.text(W - PAD - 140, by + 24, '', 15, C.bg).setOrigin(0.5);
@@ -186,6 +189,7 @@ export class MenuScene extends Phaser.Scene {
   }
 
   private refreshMap() {
+    this.paintPreview();
     const m = MAPS[this.mapIndex];
     const g = this.grids[this.mapIndex];
     const count = (t: TileType) => g.tiles.flat().filter((v) => v === t).length;
@@ -262,20 +266,32 @@ export class MenuScene extends Phaser.Scene {
     this.t.message.setText(this.messageTimer > 0 ? this.message : '');
   }
 
-  private drawMiniMap(g: Phaser.GameObjects.Graphics, i: number, x0: number, y0: number, now: number) {
-    const grid = this.grids[i];
+  /** Paint the chosen map's terrain into the preview texture (only when the choice changes). */
+  private paintPreview() {
+    const grid = this.grids[this.mapIndex];
+    const k = Math.min(PREVIEW_W / grid.width, PREVIEW_H / grid.height);
+    const g = this.make.graphics({}, false);
     for (let y = 0; y < grid.height; y++) {
       for (let x = 0; x < grid.width; x++) {
-        g.fillStyle(MINI_COLORS[grid.get(x, y)] ?? 0x0a0c0d).fillRect(x0 + x * MINI, y0 + y * MINI, MINI, MINI);
+        const t = grid.get(x, y), surface = grid.surface[y][x];
+        const c = t === 'ground' && surface === 'road' ? 0x1d2124 : t === 'ground' && surface === 'grass' ? 0x121815 : MINI_COLORS[t] ?? 0x0a0c0d;
+        g.fillStyle(c).fillRect(x * k, y * k, Math.ceil(k), Math.ceil(k));
       }
     }
+    this.preview.clear().draw(g, 0, 0);
+    g.destroy();
+  }
+
+  private drawMiniMap(g: Phaser.GameObjects.Graphics, i: number, x0: number, y0: number, now: number) {
+    const grid = this.grids[i];
+    const MINI = Math.min(PREVIEW_W / grid.width, PREVIEW_H / grid.height);
     const a = 0.6 + 0.4 * Math.sin(now * 4);
     for (const tiles of grid.zones.values()) for (const t of tiles) g.fillStyle(C.danger, a).fillRect(x0 + t.x * MINI + 2, y0 + t.y * MINI + 2, MINI - 4, MINI - 4);
     for (const t of grid.lz) g.fillStyle(C.accent, 0.8).fillRect(x0 + t.x * MINI + 1, y0 + t.y * MINI + 1, MINI - 2, MINI - 2);
     for (const t of grid.starts) g.fillStyle(C.friendly).fillRect(x0 + t.x * MINI + 2, y0 + t.y * MINI + 2, MINI - 4, MINI - 4);
     g.lineStyle(1, C.panelEdge).strokeRect(x0 - 0.5, y0 - 0.5, grid.width * MINI + 1, grid.height * MINI + 1);
     // legend swatches
-    const ly = y0 + grid.height * MINI + 10;
+    const ly = y0 + PREVIEW_H + 10;
     g.fillStyle(C.friendly).fillRect(x0, ly, 8, 8);
     g.fillStyle(C.danger).fillRect(x0 + 112, ly, 8, 8);
     g.fillStyle(C.accent).fillRect(x0 + 230, ly, 8, 8);
