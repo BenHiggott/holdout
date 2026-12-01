@@ -91,7 +91,7 @@ export const MAPS: MapDef[] = [
     name: 'OFFICES',
     briefing: 'An office block in the middle of a city grid. Streets on every side, shops across the avenues, a car park to the south.',
     zones: { '1': 'NORTH PARK', '2': 'EAST STREET', '3': 'SOUTH CAR PARK', '4': 'WEST STREET' },
-    waves: 8,
+    waves: 10,
     lz: 'LZ MAGPIE',
     floor: 'tile',
     rows: [
@@ -238,7 +238,7 @@ export const MAPS: MapDef[] = [
     name: 'COMPOUND',
     briefing: 'A walled yard on open, rocky ground. Firing slits, a central HQ, two guard huts and four gates.',
     zones: { '1': 'NORTH TRACK', '2': 'EAST TRACK', '3': 'SOUTH TRACK', '4': 'WEST TRACK' },
-    waves: 10,
+    waves: 8,
     lz: 'LZ OSPREY',
     floor: 'concrete',
     rows: [
@@ -287,7 +287,7 @@ export const MAPS: MapDef[] = [
     name: 'RAIL DEPOT',
     briefing: 'A station hall above two lines of track. Carriages make long walls of cover; the goods yard sits to the south.',
     zones: { '1': 'NORTH SIDINGS', '2': 'EAST LINE', '3': 'SOUTH YARD', '4': 'WEST LINE' },
-    waves: 8,
+    waves: 10,
     lz: 'LZ PLOVER',
     floor: 'tile',
     rows: [

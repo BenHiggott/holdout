@@ -129,7 +129,7 @@ export class MenuScene extends Phaser.Scene {
   private buildText() {
     this.text(PAD, 13, 'HOLDOUT', 18, C.text);
     this.text(PAD + 96, 17, '//  TACTICAL DEFENCE COMMAND  //  MISSION SETUP', 13, C.textDim);
-    this.text(W - PAD, 17, 'PROTOTYPE BUILD 0.7', 11, C.textFaint).setOrigin(1, 0);
+    this.text(W - PAD, 17, 'PROTOTYPE BUILD 0.8', 11, C.textFaint).setOrigin(1, 0);
 
     // operations list
     this.text(PAD, OPS_Y - 26, 'SELECT OPERATION', 12, C.accent);
@@ -181,7 +181,7 @@ export class MenuScene extends Phaser.Scene {
     this.fogButton = { x: PAD, y: by, w: 220, h: 48 };
     this.t.fog = this.text(PAD + 16, by + 16, '', 13, C.text);
     this.text(PAD + 244, by + 9, 'IN MISSION:  CLICK OR DRAG A BOX TO SELECT  //  G WHOLE SQUAD  //  ARROWS SCROLL  //  Q SKILL  //  A AUTO', 11, C.textDim);
-    this.text(PAD + 244, by + 27, 'B FORTIFY  //  SPACE PAUSE  //  F FOG  //  RIGHT-CLICK DESELECT  //  WALK ONTO AIRDROPS TO OPEN THEM', 11, C.textDim);
+    this.text(PAD + 244, by + 27, 'B FORTIFY  //  SPACE PAUSE  //  F FOG  //  S SOUND  //  RIGHT-CLICK DESELECT  //  WALK ONTO AIRDROPS TO OPEN THEM', 11, C.textDim);
     this.t.message = this.text(W / 2, by - 20, '', 12, C.accent).setOrigin(0.5);
     this.deployButton = { x: W - PAD - 280, y: by, w: 280, h: 48 };
     this.t.deploy = this.text(W - PAD - 140, by + 24, '', 15, C.bg).setOrigin(0.5);

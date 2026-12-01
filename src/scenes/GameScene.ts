@@ -10,8 +10,12 @@ import { DEFAULT_SQUAD } from '../data/units';
 import { Mission, type ChopperState } from '../sim/Mission';
 import { turnTowards } from '../sim/util';
 import { Renderer } from '../ui/Renderer';
+import { Sound } from '../ui/Sound';
 import { LAYOUT, TOP_H, VIEW_H, VIEW_W } from '../ui/layout';
 import { loadSetup, saveSetup } from './settings';
+
+/** One sound system for the whole game (browsers limit how many audio contexts a page may open). */
+const sound = new Sound();
 
 /** What a left-click on the map will do for the selection. */
 export type OrderMode = 'move' | 'skill' | 'fortify';
@@ -139,6 +143,7 @@ export class GameScene extends Phaser.Scene {
     this.cursors = kb.createCursorKeys();
     const m = () => this.mission;
     kb.on('keydown-SPACE', () => { if (m().active) this.paused = !this.paused; });
+    kb.on('keydown-S', () => this.showHint(sound.toggleMute() ? 'SOUND OFF' : 'SOUND ON'));
     kb.on('keydown-Q', () => this.activateSkill());
     kb.on('keydown-B', () => {
       if (!m().active) return;
@@ -330,5 +335,6 @@ export class GameScene extends Phaser.Scene {
       if (s.aim) s.facing = turnTowards(s.facing, Math.atan2(s.aim.y - s.y, s.aim.x - s.x), dt * 10);
     }
     this.view.draw();
+    sound.update(m, cam.scrollX, cam.scrollY, this.paused);
   }
 }

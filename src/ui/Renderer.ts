@@ -376,6 +376,13 @@ export class Renderer {
     const heavy = e.def.id === 'heavy';
     const scale = heavy ? 1.75 : e.def.id === 'rusher' ? 1.2 : 1.3;
     const r = e.def.radius * TILE;
+    const m = this.m;
+    // seen only from orbit: a satellite track box instead of a crisp thermal picture
+    if (m.fog && m.satellite && e.revealed <= 0 && !m.isVisibleAt(e)) {
+      g.fillStyle(C.hostileWarm, 0.55).fillCircle(e.x, e.y, r * 0.8);
+      corners(g, e.x - r - 5, e.y - r - 5, 2 * r + 10, 2 * r + 10, 4, C.hostileWarm, 0.6 + 0.3 * Math.sin(now * 3));
+      return;
+    }
     thermalGlow(g, e.x, e.y, r);
     drawPerson(g, e.x, e.y, e.facing, e.def.ranged ? 'rifle' : 'none', thermalStyle(scale, e.hitFlash > 0));
 

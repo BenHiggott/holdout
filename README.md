@@ -19,7 +19,7 @@ Built with [Phaser 3](https://phaser.io) and TypeScript. It runs in the browser 
    - Soldiers who reach the pad while it's down climb **on board**.
    - It takes off when time runs out or everyone is aboard. The mission ends once it's out of sight, and anyone still on the ground is **captured**.
    - The enemy keeps coming while you run for it.
-   - From wave 3, some Gunmen dig in around the landing zone instead of attacking. They build their own sandbags, and they pile up unless you go out and clear them.
+   - From wave 3, some Gunmen dig in around the landing zone instead of attacking. They build their own sandbags, and they pile up (up to 8 at once) unless you go out and clear them.
 
 ## Controls
 
@@ -41,6 +41,7 @@ Built with [Phaser 3](https://phaser.io) and TypeScript. It runs in the browser 
 | Start the next wave now | ENTER |
 | Back to mission setup (before wave 1, or after the mission) | M |
 | Fog of war on / off | F |
+| Sound on / off | S |
 | Redeploy on the same map after the mission | R or click |
 
 ## The roster
@@ -79,6 +80,7 @@ You can see what a crate holds before you go for it.
 | Medical kit | Fully heals the whole squad | |
 | Building supplies | +6 supplies | |
 | Ammo & charges | Every skill is ready again | |
+| Satellite uplink | Satellite coverage: enemies out in the open show through the fog of war for the rest of the mission, as track boxes. Inside buildings they stay hidden. Only dropped with fog on, at most once a mission. | |
 
 Upgrades show on the soldier's card, e.g. `WPN1 ARM2`. A crate left unopened for two minutes is lost.
 
@@ -87,11 +89,11 @@ Upgrades show on the soldier's card, e.g. `WPN1 ARM2`. A crate left unopened for
 | Map | Waves | What it's about |
 | --- | --- | --- |
 | Blockhouse | 8 | A furnished four-room block by a crossroads, with woods to the north-west and fields to the east |
-| Offices | 8 | An office block in a city grid, with streets on every side and a car park to the south |
+| Offices | 10 | An office block in a city grid, with streets on every side and a car park to the south |
 | Warehouse | 10 | A huge hall with shelving aisles, a container yard and a rail spur |
 | Farmstead | 8 | A farmhouse and a barn among fields, hedgerows, an orchard and a pond |
-| Compound | 10 | A walled yard on open, rocky ground, with firing slits and four gates |
-| Rail Depot | 8 | A station hall above two lines of track, with carriages as cover and a goods yard |
+| Compound | 8 | A walled yard on open, rocky ground, with firing slits and four gates |
+| Rail Depot | 10 | A station hall above two lines of track, with carriages as cover and a goods yard |
 | Village | 8 | A high street of weak cottages around a stone church, split by a stream with two bridges |
 
 Every map is 64×38 tiles, much bigger than the screen, and most of it is outdoors.
@@ -113,6 +115,10 @@ Every map is 64×38 tiles, much bigger than the screen, and most of it is outdoo
 - Enemies **smash through** windows, boards and sandbags when that's quicker than walking round. Broken windows stay open.
 - Soldiers don't shoot while moving, building or opening a crate.
 - Enemies don't all take the direct route. Some swing wide and come at you from the side, and some hang back for a moment before they advance. A rush won't always come down the obvious lane.
+
+## Sound
+
+Gunfire, explosions, breaching, radio squelch when someone speaks, a klaxon when a wave starts, and the helicopter's rotors as it comes in. Sounds off to one side of the view come from that side, and distant ones are quieter. There are no audio files yet: everything is synthesised in `src/ui/Sound.ts`. Press S to turn sound off or on; the game remembers.
 
 ## Radio chatter
 
@@ -180,6 +186,7 @@ The game rules and the display are kept separate. `src/sim/` holds the whole sim
 | `src/ui/Renderer.ts` | The world during a mission: terrain, units, effects, order previews, speech bubbles, the helicopter. |
 | `src/ui/Hud.ts` | The console around the map: top bar, soldier cards, comms log, the exfil countdown panel, announcements and banners. |
 | `src/ui/Overview.ts` | Finding your way on a big map: the minimap, edge arrows and grid references. |
+| `src/ui/Sound.ts` | Synthesised sound effects, driven by what happens in the mission. |
 | `src/ui/draw.ts`, `src/ui/textPatch.ts` | Small drawing helpers, and a patch that stops Phaser redrawing text that hasn't changed. |
 | `src/ui/terrain.ts` | Textured walls, floors, ground (dirt, grass, road), water, trees, rocks, vehicles and the landing pad. |
 | `src/ui/figures.ts` | Soldier and enemy figures, the helicopter and supply crates. |

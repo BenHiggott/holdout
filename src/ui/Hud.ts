@@ -46,7 +46,7 @@ export class Hud {
     this.top = s.add.graphics().setDepth(29).setScrollFactor(0);
     this.status = t(10, 6, '', 13, C.text);
     this.intel = t(10, 25, '', 12, C.accent);
-    this.help = t(VIEW_W - 10, 8, 'DRAG OR G: GROUP   ARROWS: SCROLL   Q SKILL   A AUTO   B FORTIFY   SPACE PAUSE   F FOG', 9, C.textDim).setOrigin(1, 0);
+    this.help = t(VIEW_W - 10, 8, 'DRAG/G GROUP  ARROWS SCROLL  Q SKILL  A AUTO  B FORTIFY  SPACE PAUSE  F FOG  S SOUND', 9, C.textDim).setOrigin(1, 0);
 
     this.cards = this.m.soldiers.map((_, i) => {
       const x = LAYOUT.cardX + i * (LAYOUT.cardW + LAYOUT.cardGap) + 10;
@@ -129,6 +129,7 @@ export class Hud {
     parts.push(`KILLS ${m.kills}`, `SUPPLIES ${pad2(m.supplies)}`, `T+${clock(m.missionTime)}`);
     if (this.s.paused) parts.push('PAUSED');
     if (!m.fog) parts.push('FOG OFF');
+    else if (m.satellite) parts.push('SAT UPLINK');
     this.status.setText(parts.join('  //  ')).setColor(hex(this.s.paused ? C.accent : C.text));
 
     let intel = '';
@@ -139,7 +140,8 @@ export class Hud {
     else if (m.phase === 'extract') intel = `EXFIL  ${m.map.lz} (${m.lzRef})   //   SELECT EVERYONE WITH G AND CLICK THE LANDING ZONE`;
     this.intel.setText(intel).setColor(hex(m.phase === 'wave' ? C.textDim : C.accent))
       .setAlpha(m.phase === 'extract' ? 0.75 + 0.25 * Math.sin(now * 5) : 1);
-    this.help.setVisible(m.active);
+    // the key reminder gives way when the status line gets long
+    this.help.setVisible(m.active && this.status.x + this.status.width < this.help.x - this.help.width - 16);
   }
 
   /** The extraction countdown: when the chopper arrives, when it leaves, who's aboard. */

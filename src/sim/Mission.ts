@@ -80,6 +80,8 @@ export class Mission {
   private flowKey = '';
   flowTimer = 0;
   visTimer = 0;
+  /** Satellite coverage: enemies outdoors are visible through the fog. */
+  satellite = false;
   private spawnTimer = 0;
   private dugInLeft = 0;
   private trickleTimer = 0;
@@ -121,7 +123,13 @@ export class Mission {
     return this.grid.inBounds(t.x, t.y) && this.visible[t.y * this.grid.width + t.x] === 1;
   }
 
-  enemyVisible(e: Enemy) { return !this.fog || e.revealed > 0 || this.isVisibleAt(e); }
+  enemyVisible(e: Enemy) { return !this.fog || e.revealed > 0 || this.isVisibleAt(e) || (this.satellite && this.inTheOpen(e)); }
+
+  /** Outdoors, where satellite coverage can see. */
+  inTheOpen(p: Point) {
+    const t = this.grid.tileAt(p.x, p.y);
+    return this.grid.inBounds(t.x, t.y) && !this.grid.isIndoors(t.x, t.y);
+  }
 
   setFog(on: boolean) {
     this.fog = on;
@@ -245,7 +253,7 @@ export class Mission {
     const tiles = zones.flatMap((z) => this.grid.zones.get(z) ?? []);
     const c = this.grid.center(this.rng.pick(tiles));
     const e = new Enemy(ENEMIES[type], c.x + this.rng.range(-6, 6), c.y + this.rng.range(-6, 6), hpScale, this.rng.next());
-    if (type === 'gunman' && this.dugInLeft > 0) {
+    if (type === 'gunman' && this.dugInLeft > 0 && this.dugInCount < DIG_IN.maxAlive) {
       this.dugInLeft--;
       e.role = 'dugin';
       e.hold = this.pickHoldTile(e);
@@ -417,8 +425,11 @@ export class Mission {
       tile = this.rng.pick(options);
     }
     const kinds = Object.keys(UPGRADES) as UpgradeKind[];
-    let roll = this.rng.next() * kinds.reduce((a, k) => a + UPGRADES[k].weight, 0);
-    const kind = kinds.find((k) => (roll -= UPGRADES[k].weight) < 0) ?? 'supplies';
+    // satellite coverage only helps in the fog, and one uplink is enough
+    const weight = (k: UpgradeKind) =>
+      k === 'satellite' && (!this.fog || this.satellite || this.drops.some((d) => d.kind === 'satellite')) ? 0 : UPGRADES[k].weight;
+    let roll = this.rng.next() * kinds.reduce((a, k) => a + weight(k), 0);
+    const kind = kinds.find((k) => (roll -= weight(k)) < 0) ?? 'supplies';
     const c = g.center(tile);
     const drop = new Airdrop(tile, c.x, c.y, kind, fallTime);
     this.drops.push(drop);
@@ -467,6 +478,10 @@ export class Mission {
     } else if (kind === 'ammo') {
       for (const o of this.soldiers) o.skillCooldown = 0;
       this.say(s, 'AMMO AND CHARGES. ALL SKILLS READY.', true, 'warn');
+    } else if (kind === 'satellite') {
+      this.satellite = true;
+      this.say(s, 'UPLINK IS UP. EYES ON ANYTHING IN THE OPEN.', true, 'warn');
+      this.addLog('SATELLITE COVERAGE ONLINE: ENEMIES OUTDOORS ARE TRACKED.', 'warn');
     }
     this.blasts.push({ x: s.x, y: s.y, radius: TILE, kind: 'built', life: 0.5, maxLife: 0.5 });
   }

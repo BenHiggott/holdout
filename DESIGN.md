@@ -17,7 +17,7 @@ A 2D top-down tactical survival shooter. The player is a **commander**, not a sh
   - Walls, floors and vehicles are procedurally textured: brick, concrete block or stone; tile, concrete or plank.
   - Colours live in `src/ui/theme.ts`. Drawing lives in `src/ui/` (Renderer, terrain, figures).
 
-## Current prototype (v0.7)
+## Current prototype (v0.8)
 - **Mission setup:**
   - An operations list with a large map preview showing the squad start, enemy entries and landing zone.
   - Squad selection: 4 from a roster of 8, each with stats, skill, trait and a line of background.
@@ -46,11 +46,13 @@ A 2D top-down tactical survival shooter. The player is a **commander**, not a sh
   - They take positions with cover, or build sandbags where there is none, and wait.
   - They don't count towards clearing a wave, so they accumulate.
   - Clearing them early means sallying out; leaving them means a harder extraction.
+  - At most 8 are dug in at once (`DIG_IN.maxAlive`); beyond that, gunmen attack instead.
 - **Airdrops:**
   - One crate per break between waves. The Radio Operator can call in more.
   - Crates land on open ground outside, away from enemy entries, 5–14 tiles' walk from the squad.
   - The contents are shown. A soldier must stand on the crate briefly to open it, and the opener gets personal upgrades.
   - Contents: weapon (+25% damage), armour (+30 HP) and optics (+range and accuracy), plus squad-wide medkits, supplies and skill recharges.
+  - **Satellite uplink:** for the rest of the mission, enemies out in the open show through the fog as satellite track boxes. Enemies inside buildings stay hidden, so buildings become the enemy's cover from orbit. Only dropped with fog on, once a mission.
   - Unopened crates are lost after two minutes.
 - **Roster (8):**
   - Hale (Rifleman): Frag Grenade
@@ -73,6 +75,7 @@ A 2D top-down tactical survival shooter. The player is a **commander**, not a sh
   - Some swing out to one side before closing in: 45% of Rushers, 30% of Gunmen, 15% of Heavies. They come from 50–110° off the direct approach, through open ground 6–12 tiles from the squad.
   - Some hesitate for a moment after arriving, so a wave arrives staggered.
   - The numbers are in `FLANK`.
+- **Sound:** synthesised in the browser (`src/ui/Sound.ts`) by watching the mission: gunfire (friendly, hostile, sniper), explosions, flashbangs, breaching, building, radio squelch on every spoken line, a klaxon at each wave, and helicopter rotors. Panned and quietened by distance from the view. S mutes it.
 - **Radio chatter:** soldiers call out contacts with a compass direction, Heavies, kills, being hit, a squadmate going down, crates, fortifications and the helicopter.
   - Each line shows in a speech bubble over the soldier and in the comms log.
   - Each kind of line has its own cooldown, and there is a short gap between any two lines. Urgent lines (skills, man down, extraction) skip the gap.
@@ -97,7 +100,7 @@ A 2D top-down tactical survival shooter. The player is a **commander**, not a sh
 ## Roadmap ideas (rough order)
 1. **Balance and feel.**
    - Playtest wave counts, dig-in rates, airdrop frequency and the extraction timer on each map.
-   - Sound effects (radio static, muffled fire, rotor wash), damage numbers.
+   - Damage numbers. Proper recorded sound to replace the synthesised effects.
    - A proper design pass on every skill.
 2. **More tactics.**
    - Soldier stances: hold fire to stay hidden, overwatch.
@@ -107,7 +110,7 @@ A 2D top-down tactical survival shooter. The player is a **commander**, not a sh
    - Persistent soldiers who gain experience and carry upgrades between missions.
    - Wounded and killed soldiers who stay gone, and recruiting replacements.
    - Loadouts on the setup screen.
-4. **Intel upgrades.** "Satellite Coverage" would show enemies who are outdoors, even through the fog. It hooks into `Mission.updateVisibility`, which already decides what the squad can see. Others: UAV sweeps, motion sensors on entry routes.
+4. **More intel.** Satellite coverage is in, as an airdrop. Next ideas: a UAV sweep that briefly shows indoors too, motion sensors on entry routes, and making intel a loadout choice in a campaign.
 5. **Characters:** expand the roster bios and chatter into backstories and dialogue, and a story mode.
 6. **Art and audio:** more figure detail and animation, ambient audio and music.
 7. **Steam:** desktop packaging, saves, settings, achievements.
@@ -128,17 +131,18 @@ These are hands-off results: the default squad holds its start positions with AU
 
 | Map | Waves held | Extracted | Wiped | Dug in at exfil |
 | --- | --- | --- | --- | --- |
-| Blockhouse | 7.3 / 8 | 15% | 85% | 11.8 |
-| Offices | 8.0 / 8 | 100% | 0% | 10.0 |
-| Warehouse | 10.0 / 10 | 15% | 85% | 15.9 |
-| Farmstead | 6.3 / 8 | 5% | 95% | 11.5 |
-| Compound | 7.5 / 10 | 0% | 100% | 18.0 |
-| Rail Depot | 8.0 / 8 | 95% | 5% | 7.5 |
-| Village | 7.5 / 8 | 60% | 40% | 9.5 |
+| Blockhouse | 7.0 / 8 | 30% | 70% | 8.0 |
+| Offices | 9.8 / 10 | 90% | 10% | 8.0 |
+| Warehouse | 9.8 / 10 | 85% | 15% | 8.0 |
+| Farmstead | 6.3 / 8 | 10% | 90% | 8.0 |
+| Compound | 7.1 / 8 | 20% | 80% | 8.0 |
+| Rail Depot | 9.1 / 10 | 30% | 70% | 8.0 |
+| Village | 7.4 / 8 | 45% | 55% | 8.0 |
 
 Nobody was captured in these runs: the hands-off squad heads for the pad the moment the helicopter is called, so it either all gets aboard or dies on the way.
 
+History: v0.7 had no cap on dug-in enemies (8–18 by extraction), and extraction rates ran from 0% to 100%. v0.8 capped them at 8, gave Offices and Rail Depot 10 waves (they were too easy), and cut Compound to 8 (it was never extracted).
+
 What the numbers suggest:
-- The bigger maps made holding easier. Enemies have further to come, so they are under fire for longer, and the hands-off squad now holds every wave on three of the seven maps.
-- Extraction is now where missions are lost. By the time the helicopter is called, 8–18 enemies are dug in around the landing zone, and a squad that never clears them gets cut down on the way to the pad.
-- Offices and Rail Depot are the most forgiving. Compound is the harshest: 18 dug in, and never extracted.
+- Farmstead is now the harshest, and it is mostly lost while holding (6.3 of 8 waves on average), not at extraction.
+- Offices and Warehouse remain the most forgiving.

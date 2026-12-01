@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { Rng } from '../src/core/rng';
 import { TILE } from '../src/core/grid';
 import { MAPS } from '../src/data/map';
-import { AIRDROP, DEFAULT_SQUAD, EXTRACTION, FLANK, FORTIFY, ROSTER, START_SUPPLIES, SUPPLIES_PER_WAVE, planWave } from '../src/data/units';
+import { AIRDROP, DEFAULT_SQUAD, DIG_IN, EXTRACTION, FLANK, FORTIFY, ROSTER, START_SUPPLIES, SUPPLIES_PER_WAVE, planWave } from '../src/data/units';
 import { SPEECH_TIME } from '../src/data/chatter';
 import { Mission } from '../src/sim/Mission';
 import { TEST_MAP } from './fixtures';
@@ -435,5 +435,45 @@ describe('unpredictable routes', () => {
     } finally {
       FLANK.hesitateChance = saved;
     }
+  });
+});
+
+describe('satellite coverage', () => {
+  it('shows enemies out in the open through the fog, but not those inside buildings', () => {
+    const m = mission();
+    m.setFog(true);
+    m.startNextWave();
+    m.spawnQueue = [];
+    const outside = m.spawnEnemy('rusher', ['4'], 1);
+    const inside = m.spawnEnemy('rusher', ['4'], 1);
+    Object.assign(outside, m.grid.center({ x: 1, y: 21 })); // far corner of the yard
+    Object.assign(inside, m.grid.center({ x: 30, y: 16 })); // a back room
+    m.updateVisibility();
+    expect(m.enemyVisible(outside)).toBe(false);
+    m.applyUpgrade(m.soldiers[0], 'satellite');
+    expect(m.enemyVisible(outside)).toBe(true);
+    expect(m.enemyVisible(inside)).toBe(false); // indoors, and out of the squad's sight
+  });
+
+  it('is never dropped when fog of war is off, and only once a mission', () => {
+    const m = mission();
+    for (let i = 0; i < 60; i++) expect(m.scheduleDrop()?.kind).not.toBe('satellite');
+    const f = mission({ seed: 2 });
+    f.setFog(true);
+    const kinds = Array.from({ length: 60 }, () => f.scheduleDrop()?.kind);
+    expect(kinds.filter((k) => k === 'satellite').length).toBeLessThanOrEqual(1);
+  });
+});
+
+describe('digging in', () => {
+  it('stops at the cap: extra gunmen attack instead', () => {
+    const m = mission();
+    m.wave = 6;
+    m.planNextWave();
+    m.startNextWave();
+    m.spawnQueue = [];
+    (m as unknown as { dugInLeft: number }).dugInLeft = 50;
+    for (let i = 0; i < DIG_IN.maxAlive + 5; i++) m.spawnEnemy('gunman', ['1'], 1);
+    expect(m.dugInCount).toBe(DIG_IN.maxAlive);
   });
 });

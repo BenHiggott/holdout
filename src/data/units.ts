@@ -247,7 +247,7 @@ export const AIRDROP = {
   firstAfterWave: 1, // one drop each break between waves, starting after this wave
 };
 
-export type UpgradeKind = 'weapon' | 'armour' | 'optics' | 'medkit' | 'supplies' | 'ammo';
+export type UpgradeKind = 'weapon' | 'armour' | 'optics' | 'medkit' | 'supplies' | 'ammo' | 'satellite';
 
 export const UPGRADES: Record<UpgradeKind, { name: string; short: string; weight: number; description: string; max?: number }> = {
   weapon: { name: 'WEAPON UPGRADE', short: 'WPN', weight: 3, max: 3, description: '+25% damage for the soldier who opens it' },
@@ -256,6 +256,8 @@ export const UPGRADES: Record<UpgradeKind, { name: string; short: string; weight
   medkit: { name: 'MEDICAL KIT', short: 'MED', weight: 2, description: 'Fully heals every soldier in the squad' },
   supplies: { name: 'BUILDING SUPPLIES', short: 'SUP', weight: 3, description: '+6 supplies for fortifications' },
   ammo: { name: 'AMMO & CHARGES', short: 'AMO', weight: 2, description: 'Every soldier\'s skill is ready again' },
+  // only dropped with fog of war on, and at most once a mission
+  satellite: { name: 'SATELLITE UPLINK', short: 'SAT', weight: 2, description: 'Satellite coverage: enemies in the open show through the fog for the rest of the mission' },
 };
 
 // EXTRACTION: after the map's last wave, a helicopter is sent to the landing zone (X tiles).
@@ -271,6 +273,7 @@ export const EXTRACTION = {
 export const DIG_IN = {
   fromWave: 3,
   radius: 7, // tiles from the landing zone they may dig in
+  maxAlive: 8, // no more than this many dug in at once; extra gunmen attack instead
 };
 
 // UNPREDICTABLE ROUTES: some attackers swing out to a flank instead of taking the shortest
