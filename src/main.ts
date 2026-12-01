@@ -1,7 +1,7 @@
 import Phaser from 'phaser';
 import { GameScene } from './scenes/GameScene';
 import { MenuScene } from './scenes/MenuScene';
-import { LAYOUT } from './ui/Renderer';
+import { LAYOUT } from './ui/layout';
 
 async function start() {
   // Wait (briefly) for the console font so text isn't drawn in a fallback face.

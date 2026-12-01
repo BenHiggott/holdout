@@ -9,29 +9,15 @@ import type { GameScene } from '../scenes/GameScene';
 import { clock, pad2 } from '../core/format';
 import { AIRDROP, LAST_KNOWN_FADE, UPGRADES, type UpgradeKind } from '../data/units';
 import { C, FONT, hex } from './theme';
+import { HUD_H, LAYOUT, MAP_H, MAP_W, TOP_H } from './layout';
 import { drawTerrain } from './terrain';
-import { SOLDIER_STYLE, drawChopper, drawCrateDrop, drawPerson, thermalGlow, thermalStyle, type Weapon } from './figures';
+import { SOLDIER_STYLE, drawChopper, drawCrateDrop, drawPerson, thermalGlow, thermalStyle } from './figures';
+import { piercingEnd } from '../sim/skills';
+import type { Mission } from '../sim/Mission';
 
-const MAP_W = 40 * TILE;
-const MAP_H = 22 * TILE;
-const TOP_H = 46;
-const HUD_H = 100;
-
-export const LAYOUT = {
-  width: MAP_W,
-  height: TOP_H + MAP_H + HUD_H,
-  topH: TOP_H,
-  hudTop: TOP_H + MAP_H,
-  cardX: 8, cardW: 232, cardGap: 8, cardH: 84,
-};
 const LOG_X = LAYOUT.cardX + 4 * (LAYOUT.cardW + LAYOUT.cardGap);
 const LOG_W = MAP_W - LOG_X - 8;
 const LOG_LINES = 4;
-
-/** What each role carries, for drawing. */
-const WEAPONS: Record<string, Weapon> = {
-  rifleman: 'rifle', gunner: 'lmg', sniper: 'sniper', medic: 'pistol', engineer: 'rifle', breacher: 'shotgun', scout: 'rifle', radio: 'rifle',
-};
 
 type Text = Phaser.GameObjects.Text;
 type Gfx = Phaser.GameObjects.Graphics;
@@ -59,8 +45,11 @@ export class Renderer {
   private drawnVersion = -1;
   private drawnVis = -1;
 
+  private m: Mission;
+
   constructor(private s: GameScene) {
     const scene = s;
+    this.m = s.mission;
     scene.cameras.main.setScroll(0, -TOP_H);
     scene.cameras.main.setBackgroundColor(hex(C.bg));
 
@@ -68,12 +57,12 @@ export class Renderer {
     this.drawGridLabels();
     this.fogGfx = scene.add.graphics().setDepth(3);
     this.makeZoneLabels();
-    const lz = s.grid.lzCenter();
-    this.lzLabel = this.text(lz.x, lz.y + TILE * 1.9, s.map.lz, 10, C.textDim).setOrigin(0.5, 0).setDepth(4);
-    if (lz.y > (s.grid.height - 3) * TILE) this.lzLabel.setY(lz.y - TILE * 1.9).setOrigin(0.5, 1);
+    const lz = this.m.grid.lzCenter();
+    this.lzLabel = this.text(lz.x, lz.y + TILE * 1.9, this.m.map.lz, 10, C.textDim).setOrigin(0.5, 0).setDepth(4);
+    if (lz.y > (this.m.grid.height - 3) * TILE) this.lzLabel.setY(lz.y - TILE * 1.9).setOrigin(0.5, 1);
     this.world = scene.add.graphics().setDepth(5);
 
-    this.unitTexts = s.soldiers.map((so) => this.text(0, 0, so.def.code, 8, C.friendly).setOrigin(0.5).setDepth(7));
+    this.unitTexts = this.m.soldiers.map((so) => this.text(0, 0, so.def.code, 8, C.friendly).setOrigin(0.5).setDepth(7));
 
     this.hud = scene.add.graphics().setDepth(20).setScrollFactor(0);
     this.status = this.text(10, 6, '', 13, C.text).setScrollFactor(0).setDepth(21);
@@ -81,7 +70,7 @@ export class Renderer {
     this.help = this.text(MAP_W - 10, 7, '1-4 SELECT   CLICK MOVE   RIGHT-CLICK DESELECT   Q SKILL   A AUTO   B FORTIFY   SPACE PAUSE   F FOG', 10, C.textDim)
       .setOrigin(1, 0).setScrollFactor(0).setDepth(21);
 
-    this.cards = s.soldiers.map((_, i) => {
+    this.cards = this.m.soldiers.map((_, i) => {
       const x = LAYOUT.cardX + i * (LAYOUT.cardW + LAYOUT.cardGap) + 10;
       const y = LAYOUT.hudTop + 8;
       const mk = (dx: number, dy: number, size: number, color: number) => this.text(x + dx, y + dy, '', size, color).setScrollFactor(0).setDepth(21);
@@ -119,13 +108,13 @@ export class Renderer {
   // ───────────────────────────── static layers ─────────────────────────────
 
   private drawGridLabels() {
-    const { grid } = this.s;
+    const { grid } = this.m;
     for (let x = 0; x < grid.width; x++) this.text(x * TILE + TILE / 2, 3, grid.gridRef({ x, y: 0 }).replace(/\d+$/, ''), 9, C.gridLabel).setOrigin(0.5, 0).setDepth(1);
     for (let y = 1; y < grid.height; y++) this.text(3, y * TILE + TILE / 2, pad2(y + 1), 9, C.gridLabel).setOrigin(0, 0.5).setDepth(1);
   }
 
   private makeZoneLabels() {
-    const { grid } = this.s;
+    const { grid } = this.m;
     for (const [id, tiles] of grid.zones) {
       const cx = tiles.reduce((a, t) => a + t.x, 0) / tiles.length;
       const cy = tiles.reduce((a, t) => a + t.y, 0) / tiles.length;
@@ -135,21 +124,20 @@ export class Renderer {
       else if (cy > grid.height - 2) { ly -= TILE * 0.9; oy = 1; }
       else if (cx < 1) { lx += TILE * 0.9; ox = 0; }
       else if (cx > grid.width - 2) { lx -= TILE * 0.9; ox = 1; }
-      const text = this.text(lx, ly, this.s.zoneName(id), 10, C.textFaint).setOrigin(ox, oy).setDepth(4);
+      const text = this.text(lx, ly, this.m.zoneName(id), 10, C.textFaint).setOrigin(ox, oy).setDepth(4);
       this.zoneLabels.push({ id, text });
     }
   }
 
   private drawFog() {
-    const s = this.s;
     const g = this.fogGfx;
     g.clear();
-    if (!s.fog) return;
-    const { grid } = s;
+    if (!this.m.fog) return;
+    const { grid } = this.m;
     g.fillStyle(0x000000, 0.62);
     for (let y = 0; y < grid.height; y++) {
       for (let x = 0; x < grid.width; x++) {
-        if (!s.visible[y * grid.width + x]) g.fillRect(x * TILE, y * TILE, TILE, TILE);
+        if (!this.m.visible[y * grid.width + x]) g.fillRect(x * TILE, y * TILE, TILE, TILE);
       }
     }
   }
@@ -163,11 +151,11 @@ export class Renderer {
 
   draw() {
     const s = this.s;
-    if (s.grid.version !== this.drawnVersion) {
-      this.structures = drawTerrain(this.base, s.grid, s.map.floor);
-      this.drawnVersion = s.grid.version;
+    if (this.m.grid.version !== this.drawnVersion) {
+      this.structures = drawTerrain(this.base, this.m.grid, this.m.map.floor);
+      this.drawnVersion = this.m.grid.version;
     }
-    if (s.visVersion !== this.drawnVis) { this.drawFog(); this.drawnVis = s.visVersion; }
+    if (this.m.visVersion !== this.drawnVis) { this.drawFog(); this.drawnVis = this.m.visVersion; }
 
     const g = this.world;
     g.clear();
@@ -177,10 +165,10 @@ export class Renderer {
     this.drawZones(g, now);
     this.drawLz(g, now);
     for (const t of this.structures) this.drawDamage(g, t);
-    for (const f of s.flares) this.drawFlare(g, f.x, f.y, f.radius, f.life / f.maxLife, now);
+    for (const f of this.m.flares) this.drawFlare(g, f.x, f.y, f.radius, f.life / f.maxLife, now);
 
     // planned and in-progress fortifications
-    for (const so of s.soldiers) {
+    for (const so of this.m.soldiers) {
       if (!so.alive || !so.job) continue;
       const { target, progress, time } = so.job;
       const px = target.x * TILE, py = target.y * TILE;
@@ -190,48 +178,48 @@ export class Renderer {
     }
 
     // selected soldier: weapon range, path, hovered tile
-    if (sel && s.phase !== 'gameover') {
+    if (sel && this.m.phase !== 'gameover') {
       dottedCircle(g, sel.x, sel.y, sel.rangePx, C.accent, 0.3);
       if (sel.path.length) {
         g.fillStyle(C.accent, 0.6);
         let prev: Point = sel;
         for (const p of sel.path) {
-          const c = s.grid.center(p);
+          const c = this.m.grid.center(p);
           for (let k = 0.25; k <= 1; k += 0.25) g.fillRect(prev.x + (c.x - prev.x) * k - 1, prev.y + (c.y - prev.y) * k - 1, 2, 2);
           prev = c;
         }
       }
     }
-    if (s.mode !== 'skill' && s.pointer.y >= 0 && s.pointer.y < MAP_H && s.phase !== 'gameover') {
-      const t = s.grid.tileAt(s.pointer.x, s.pointer.y);
+    if (s.mode !== 'skill' && s.pointer.y >= 0 && s.pointer.y < MAP_H && this.m.phase !== 'gameover') {
+      const t = this.m.grid.tileAt(s.pointer.x, s.pointer.y);
       if (s.mode === 'fortify' && sel) this.drawFortifyPreview(g, t);
       else {
-        const ok = s.grid.isWalkable(t.x, t.y);
+        const ok = this.m.grid.isWalkable(t.x, t.y);
         corners(g, t.x * TILE + 1, t.y * TILE + 1, TILE - 2, TILE - 2, 7, ok ? C.text : C.danger, sel ? 0.8 : 0.35);
         if (ok) this.drawCoverMarkers(g, t, sel ? 0.9 : 0.5);
       }
     }
-    for (const so of s.soldiers) {
+    for (const so of this.m.soldiers) {
       if (so === sel || !so.alive || !so.dest || !so.path.length) continue;
       corners(g, so.dest.x * TILE + 4, so.dest.y * TILE + 4, TILE - 8, TILE - 8, 5, C.friendlyDim, 0.8);
     }
 
     this.drawDrops(g, now);
-    for (const m of s.mines) this.drawMine(g, m.x, m.y, m.arm <= 0, now);
+    for (const m of this.m.mines) this.drawMine(g, m.x, m.y, m.arm <= 0, now);
 
-    for (const gh of s.ghosts) {
+    for (const gh of this.m.ghosts) {
       const a = 0.6 * (1 - gh.age / LAST_KNOWN_FADE);
       g.lineStyle(1, C.hostileWarm, a).strokePoints(diamond(gh.x, gh.y, gh.heavy ? 12 : 9), true);
       g.fillStyle(C.hostileWarm, a).fillRect(gh.x - 1, gh.y - 1, 2, 2);
     }
-    for (const e of s.enemies) if (s.enemyVisible(e)) this.drawEnemy(g, e, now);
-    s.soldiers.forEach((so, i) => this.drawSoldier(g, so, i, now));
+    for (const e of this.m.enemies) if (this.m.enemyVisible(e)) this.drawEnemy(g, e, now);
+    this.m.soldiers.forEach((so, i) => this.drawSoldier(g, so, i, now));
 
-    for (const t of s.tracers) {
+    for (const t of this.m.tracers) {
       const a = t.life / t.maxLife;
       g.lineStyle(t.width, t.hostile ? C.hostileHot : C.friendly, t.hostile ? a : a * 0.7).lineBetween(t.x1, t.y1, t.x2, t.y2);
     }
-    for (const b of s.blasts) {
+    for (const b of this.m.blasts) {
       const k = 1 - b.life / b.maxLife;
       const r = b.radius * (0.4 + 0.6 * k);
       if (b.kind === 'explosion') {
@@ -256,14 +244,13 @@ export class Renderer {
 
   /** Entry zones: dim diamonds, pulsing amber where the next (or current) wave comes from. */
   private drawZones(g: Gfx, now: number) {
-    const s = this.s;
-    const active = new Set(s.phase === 'gameover' || s.phase === 'extract' ? [] : s.plan.zones);
-    for (const [id, tiles] of s.grid.zones) {
+    const active = new Set(this.m.phase === 'gameover' || this.m.phase === 'extract' ? [] : this.m.plan.zones);
+    for (const [id, tiles] of this.m.grid.zones) {
       const on = active.has(id);
       const a = on ? 0.55 + 0.45 * Math.sin(now * 4) : 1;
       g.lineStyle(on ? 1.5 : 1, on ? C.accent : C.spawn, a);
       for (const t of tiles) {
-        const c = s.grid.center(t);
+        const c = this.m.grid.center(t);
         g.strokePoints(diamond(c.x, c.y, 11), true);
         if (on) g.strokePoints(diamond(c.x, c.y, 5), true);
       }
@@ -276,27 +263,25 @@ export class Renderer {
 
   /** The extraction landing zone: quiet until it's time to go, then it pulses. */
   private drawLz(g: Gfx, now: number) {
-    const s = this.s;
-    if (!s.grid.lz.length) return;
-    const xs = s.grid.lz.map((p) => p.x), ys = s.grid.lz.map((p) => p.y);
+    if (!this.m.grid.lz.length) return;
+    const xs = this.m.grid.lz.map((p) => p.x), ys = this.m.grid.lz.map((p) => p.y);
     const x0 = Math.min(...xs) * TILE, y0 = Math.min(...ys) * TILE;
     const w = (Math.max(...xs) + 1) * TILE - x0, h = (Math.max(...ys) + 1) * TILE - y0;
-    const live = s.phase === 'extract';
+    const live = this.m.phase === 'extract';
     const a = live ? 0.6 + 0.4 * Math.sin(now * 5) : 0.5;
     corners(g, x0 - 3, y0 - 3, w + 6, h + 6, 10, live ? C.accent : C.textDim, a);
-    this.lzLabel.setText(live ? `${s.map.lz}  //  EXFIL` : s.map.lz).setColor(hex(live ? C.accent : C.textDim)).setAlpha(live ? a : 0.8);
+    this.lzLabel.setText(live ? `${this.m.map.lz}  //  EXFIL` : this.m.map.lz).setColor(hex(live ? C.accent : C.textDim)).setAlpha(live ? a : 0.8);
   }
 
   private drawChopperIfAny(g: Gfx, now: number) {
-    const s = this.s;
-    if (s.phase !== 'extract' && !(s.phase === 'gameover' && s.outcome === 'extracted')) return;
-    const lz = s.grid.lzCenter();
+    if (this.m.phase !== 'extract' && !(this.m.phase === 'gameover' && this.m.outcome === 'extracted')) return;
+    const lz = this.m.grid.lzCenter();
     const rotor = now * 18;
-    if (s.phase === 'extract' && s.chopperEta > 0) {
-      if (s.chopperEta > 7) return;
+    if (this.m.phase === 'extract' && this.m.chopperEta > 0) {
+      if (this.m.chopperEta > 7) return;
       // flying in from the nearest side edge
       const fromX = lz.x > MAP_W / 2 ? MAP_W + 80 : -80;
-      const t = 1 - s.chopperEta / 7;
+      const t = 1 - this.m.chopperEta / 7;
       const ease = 1 - (1 - t) * (1 - t);
       const x = fromX + (lz.x - fromX) * ease, y = lz.y - 60 * (1 - ease);
       drawChopper(g, x, y, Math.atan2(lz.y - y, lz.x - fromX), rotor, 1 - ease);
@@ -320,9 +305,8 @@ export class Renderer {
   }
 
   private drawDrops(g: Gfx, now: number) {
-    const s = this.s;
     const live = new Set<number>();
-    for (const d of s.drops) {
+    for (const d of this.m.drops) {
       live.add(d.id);
       drawCrateDrop(g, d.x, d.y, d.fall, 0.6 + 0.4 * Math.sin(now * 4));
       let label = this.dropLabels.get(d.id);
@@ -341,7 +325,7 @@ export class Renderer {
     const left = 1 - d.age / AIRDROP.lifetime;
     g.lineStyle(1.5, C.accent, 0.5).beginPath().arc(d.x, d.y, 16, -Math.PI / 2, -Math.PI / 2 + left * Math.PI * 2).strokePath();
     // whoever is opening it
-    const opener = this.s.soldiers.find((so) => so.alive && so.opening > 0 && this.s.grid.tileAt(so.x, so.y).x === d.tile.x && this.s.grid.tileAt(so.x, so.y).y === d.tile.y);
+    const opener = this.m.soldiers.find((so) => so.alive && so.opening > 0 && this.m.grid.tileAt(so.x, so.y).x === d.tile.x && this.m.grid.tileAt(so.x, so.y).y === d.tile.y);
     if (opener) {
       g.fillStyle(C.textFaint).fillRect(d.x - 12, d.y + 13, 24, 3);
       g.fillStyle(C.accent).fillRect(d.x - 12, d.y + 13, 24 * Math.min(1, opener.opening / AIRDROP.openTime), 3);
@@ -349,7 +333,7 @@ export class Renderer {
   }
 
   private drawDamage(g: Gfx, t: Point) {
-    const damage = 1 - this.s.grid.structureHealth(t);
+    const damage = 1 - this.m.grid.structureHealth(t);
     if (damage <= 0) return;
     const px = t.x * TILE, py = t.y * TILE;
     g.lineStyle(1, C.hostileHot, 0.3 + damage * 0.6);
@@ -358,7 +342,7 @@ export class Renderer {
   }
 
   private drawFortifyPreview(g: Gfx, t: Point) {
-    const opt = this.s.fortifyOption(t);
+    const opt = this.m.fortifyOption(t, this.s.selectedSoldier);
     const px = t.x * TILE, py = t.y * TILE;
     if ('error' in opt) {
       corners(g, px + 1, py + 1, TILE - 2, TILE - 2, 7, C.danger, 0.8);
@@ -374,7 +358,7 @@ export class Renderer {
   /** XCOM-style shields on the edges of the hovered tile: solid bar = full cover, broken bar = half. */
   private drawCoverMarkers(g: Gfx, t: Point, alpha: number) {
     const px = t.x * TILE, py = t.y * TILE;
-    const sides = this.s.grid.coverAround(t); // E, W, S, N
+    const sides = this.m.grid.coverAround(t); // E, W, S, N
     const edges: [number, number, number, number][] = [
       [px + TILE - 4, py + 6, 3, TILE - 12], [px + 1, py + 6, 3, TILE - 12],
       [px + 6, py + TILE - 4, TILE - 12, 3], [px + 6, py + 1, TILE - 12, 3],
@@ -434,7 +418,7 @@ export class Renderer {
 
     if (selected) corners(g, x - 17, y - 17, 34, 34, 7, C.accent, 1);
     if (so.overdrive > 0) g.lineStyle(1, C.accent, 0.5 + 0.5 * Math.sin(now * 20)).strokeCircle(x, y, 18);
-    drawPerson(g, x, y, so.facing, WEAPONS[so.def.id] ?? 'rifle', so.hurtFlash > 0 ? { ...SOLDIER_STYLE, body: C.danger } : SOLDIER_STYLE);
+    drawPerson(g, x, y, so.facing, so.def.weapon, so.hurtFlash > 0 ? { ...SOLDIER_STYLE, body: C.danger } : SOLDIER_STYLE);
     // IFF strobe: a short blink on the shoulder, as a thermal sight would show it
     if ((now + i * 0.3) % 1.4 < 0.12) g.fillStyle(C.hostileHot).fillRect(x - 1.5, y - 1.5, 3, 3);
 
@@ -466,7 +450,7 @@ export class Renderer {
     const s = this.s;
     const skill = sel.def.skill;
     const p = s.pointer;
-    const ok = s.skillInRange(sel, p);
+    const ok = this.m.skillInRange(sel, p);
     const col = ok ? C.accent : C.danger;
     if (skill.kind !== 'piercing' && skill.kind !== 'airdrop') dottedCircle(g, sel.x, sel.y, (skill.range ?? 0) * TILE, C.accent, 0.5);
     switch (skill.kind) {
@@ -480,23 +464,23 @@ export class Renderer {
         break;
       }
       case 'claymore': {
-        const t = s.grid.tileAt(p.x, p.y);
-        const c = s.grid.center(t);
-        const good = ok && s.grid.isWalkable(t.x, t.y);
+        const t = this.m.grid.tileAt(p.x, p.y);
+        const c = this.m.grid.center(t);
+        const good = ok && this.m.grid.isWalkable(t.x, t.y);
         g.lineStyle(1, good ? C.accent : C.danger, 0.6).strokeCircle(c.x, c.y, skill.radius! * TILE);
         corners(g, t.x * TILE + 1, t.y * TILE + 1, TILE - 2, TILE - 2, 7, good ? C.accent : C.danger, 1);
         this.drawMine(g, c.x, c.y, false, 0);
         break;
       }
       case 'piercing': {
-        const end = s.piercingEnd(sel, p);
+        const end = piercingEnd(this.m, sel, p);
         g.lineStyle(1.5, C.accent, 0.8).lineBetween(sel.x, sel.y, end.x, end.y);
         g.strokeCircle(end.x, end.y, 4);
         break;
       }
       case 'airdrop': {
-        const t = s.grid.tileAt(p.x, p.y);
-        const good = s.dropTileOk(t);
+        const t = this.m.grid.tileAt(p.x, p.y);
+        const good = this.m.dropTileOk(t);
         corners(g, t.x * TILE + 1, t.y * TILE + 1, TILE - 2, TILE - 2, 7, good ? C.accent : C.danger, 1);
         if (good) drawCrateDrop(g, t.x * TILE + TILE / 2, t.y * TILE + TILE / 2, 0, 0.5);
         break;
@@ -514,32 +498,32 @@ export class Renderer {
     // top status bar: status line + intel line
     h.fillStyle(C.panel).fillRect(0, 0, MAP_W, TOP_H);
     h.lineStyle(1, C.panelEdge).lineBetween(0, TOP_H - 0.5, MAP_W, TOP_H - 0.5);
-    const parts = ['HOLDOUT', s.map.name, `WAVE ${pad2(s.wave)}/${pad2(s.map.waves)}`];
-    if (s.phase === 'wave') parts.push(`HOSTILES ${s.enemies.filter((e) => e.role !== 'dugin').length + s.spawnQueue.length}`);
-    if (s.dugInCount) parts.push(`DUG IN ${s.dugInCount}`);
-    parts.push(`KILLS ${s.kills}`, `SUPPLIES ${pad2(s.supplies)}`, `T+${clock(s.missionTime)}`);
+    const parts = ['HOLDOUT', this.m.map.name, `WAVE ${pad2(this.m.wave)}/${pad2(this.m.map.waves)}`];
+    if (this.m.phase === 'wave') parts.push(`HOSTILES ${this.m.attackerCount}`);
+    if (this.m.dugInCount) parts.push(`DUG IN ${this.m.dugInCount}`);
+    parts.push(`KILLS ${this.m.kills}`, `SUPPLIES ${pad2(this.m.supplies)}`, `T+${clock(this.m.missionTime)}`);
     if (s.paused) parts.push('PAUSED');
-    if (!s.fog) parts.push('FOG OFF');
+    if (!this.m.fog) parts.push('FOG OFF');
     this.status.setText(parts.join('  //  ')).setColor(hex(s.paused ? C.accent : C.text));
 
     let intel = '';
-    const final = s.plan.number === s.map.waves ? ' (FINAL)' : '';
-    if (s.phase === 'setup') intel = `INTEL  WAVE ${pad2(s.plan.number)}: ${s.planText(s.plan)}   //   PRESS ENTER TO BEGIN`;
-    else if (s.phase === 'intermission') intel = `INTEL  WAVE ${pad2(s.plan.number)}${final} IN ${pad2(Math.ceil(s.intermission))}S: ${s.planText(s.plan)}   //   ENTER TO START NOW`;
-    else if (s.phase === 'wave') intel = `ENGAGED  WAVE ${pad2(s.wave)}: ${s.planText(s.plan)}`;
-    else if (s.phase === 'extract' && s.chopperEta > 0) intel = `EXFIL  CHOPPER ETA ${pad2(Math.ceil(s.chopperEta))}S   //   GET YOUR SQUAD TO ${s.map.lz} (${s.lzRef})`;
-    else if (s.phase === 'extract') intel = `EXFIL  CHOPPER ON THE GROUND AT ${s.map.lz}: LEAVING IN ${pad2(Math.ceil(s.chopperGround))}S   //   ${s.extractedCount} ABOARD`;
-    this.intel.setText(intel).setColor(hex(s.phase === 'wave' ? C.textDim : s.phase === 'extract' && s.chopperEta <= 0 ? C.danger : C.accent))
-      .setAlpha(s.phase === 'extract' ? 0.75 + 0.25 * Math.sin(now * 5) : 1);
+    const final = this.m.plan.number === this.m.map.waves ? ' (FINAL)' : '';
+    if (this.m.phase === 'setup') intel = `INTEL  WAVE ${pad2(this.m.plan.number)}: ${this.m.planText(this.m.plan)}   //   PRESS ENTER TO BEGIN`;
+    else if (this.m.phase === 'intermission') intel = `INTEL  WAVE ${pad2(this.m.plan.number)}${final} IN ${pad2(Math.ceil(this.m.intermission))}S: ${this.m.planText(this.m.plan)}   //   ENTER TO START NOW`;
+    else if (this.m.phase === 'wave') intel = `ENGAGED  WAVE ${pad2(this.m.wave)}: ${this.m.planText(this.m.plan)}`;
+    else if (this.m.phase === 'extract' && this.m.chopperEta > 0) intel = `EXFIL  CHOPPER ETA ${pad2(Math.ceil(this.m.chopperEta))}S   //   GET YOUR SQUAD TO ${this.m.map.lz} (${this.m.lzRef})`;
+    else if (this.m.phase === 'extract') intel = `EXFIL  CHOPPER ON THE GROUND AT ${this.m.map.lz}: LEAVING IN ${pad2(Math.ceil(this.m.chopperGround))}S   //   ${this.m.extractedCount} ABOARD`;
+    this.intel.setText(intel).setColor(hex(this.m.phase === 'wave' ? C.textDim : this.m.phase === 'extract' && this.m.chopperEta <= 0 ? C.danger : C.accent))
+      .setAlpha(this.m.phase === 'extract' ? 0.75 + 0.25 * Math.sin(now * 5) : 1);
 
     // bottom console
     h.fillStyle(C.panel).fillRect(0, LAYOUT.hudTop, MAP_W, HUD_H);
     h.lineStyle(1, C.panelEdge).lineBetween(0, LAYOUT.hudTop + 0.5, MAP_W, LAYOUT.hudTop + 0.5);
-    s.soldiers.forEach((so, i) => this.drawCard(h, so, i));
+    this.m.soldiers.forEach((so, i) => this.drawCard(h, so, i));
 
     // comms log
     h.lineStyle(1, C.panelEdge).strokeRect(LOG_X + 0.5, LAYOUT.hudTop + 8.5, LOG_W, LAYOUT.cardH);
-    const recent = s.log.slice(-LOG_LINES);
+    const recent = this.m.log.slice(-LOG_LINES);
     this.logTexts.forEach((t, i) => {
       const line = recent[i];
       if (!line) { t.setText(''); return; }
@@ -548,41 +532,42 @@ export class Renderer {
       const msg = `T+${clock(line.time)} ${line.text}`;
       t.setText(msg.length > 44 ? msg.slice(0, 43) + '…' : msg).setColor(hex(color)).setAlpha(newest ? 1 : 0.55 + i * 0.12);
     });
-    this.help.setVisible(s.phase !== 'gameover');
+    this.help.setVisible(this.m.phase !== 'gameover');
 
     // banner
     let banner = '';
     let bannerY = TOP_H + 70;
     let edge = C.accent;
     let color = C.text;
-    if (s.phase === 'gameover') {
+    if (this.m.phase === 'gameover') {
       bannerY = TOP_H + MAP_H / 2;
-      const tail = `${s.kills} KILLS   //   SCORE ${s.score}\n\nR OR CLICK TO REDEPLOY   //   M MISSION SETUP`;
-      if (s.outcome === 'extracted') {
-        const left = s.soldiers.filter((so) => so.alive).length;
-        const lost = s.soldiers.filter((so) => so.dead).length;
-        banner = `MISSION COMPLETE\n\n${s.extractedCount} OF ${s.soldiers.length} EXTRACTED FROM ${s.map.lz}` +
-          `${lost ? `   //   ${lost} KIA` : ''}${left ? `   //   ${left} LEFT BEHIND` : ''}\n${s.map.waves} WAVES HELD   //   ${tail}`;
+      const roll = this.m.soldiers.map((so) => `${so.def.name.toUpperCase()} ${so.kills}${so.dead ? ' (KIA)' : ''}`).join('   ');
+      const tail = `${this.m.kills} KILLS   //   SCORE ${this.m.score}\n\nKILLS BY SOLDIER:   ${roll}\n\nR OR CLICK TO REDEPLOY   //   M MISSION SETUP`;
+      if (this.m.outcome === 'extracted') {
+        const left = this.m.soldiers.filter((so) => so.alive).length;
+        const lost = this.m.soldiers.filter((so) => so.dead).length;
+        banner = `MISSION COMPLETE\n\n${this.m.extractedCount} OF ${this.m.soldiers.length} EXTRACTED FROM ${this.m.map.lz}` +
+          `${lost ? `   //   ${lost} KIA` : ''}${left ? `   //   ${left} LEFT BEHIND` : ''}\n${this.m.map.waves} WAVES HELD   //   ${tail}`;
         edge = C.accent; color = C.accent;
-      } else if (s.outcome === 'missed') {
+      } else if (this.m.outcome === 'missed') {
         banner = `EXTRACTION FAILED\n\nTHE CHOPPER LEFT WITHOUT YOU\n${tail}`;
         edge = C.danger; color = C.danger;
       } else {
-        const held = Math.max(0, s.wave - 1);
-        banner = `SQUAD LOST\n\nHELD ${held} OF ${s.map.waves} WAVES   //   ${tail}`;
+        const held = Math.max(0, this.m.wave - 1);
+        banner = `SQUAD LOST\n\nHELD ${held} OF ${this.m.map.waves} WAVES   //   ${tail}`;
         edge = C.danger; color = C.danger;
       }
     } else if (s.paused) {
       banner = 'PAUSED\nISSUE ORDERS, THEN PRESS SPACE TO RESUME';
-    } else if (s.phase === 'setup' && s.briefingOpen) {
-      banner = `${s.map.name}  //  HOLD ${s.map.waves} WAVES, THEN EXTRACT FROM ${s.map.lz}\n${s.map.briefing}\nPOSITION YOUR SQUAD   //   B FORTIFY   //   M BACK TO MISSION SETUP   //   ENTER BEGIN WAVE 01`;
+    } else if (this.m.phase === 'setup' && s.briefingOpen) {
+      banner = `${this.m.map.name}  //  HOLD ${this.m.map.waves} WAVES, THEN EXTRACT FROM ${this.m.map.lz}\n${this.m.map.briefing}\nPOSITION YOUR SQUAD   //   B FORTIFY   //   M BACK TO MISSION SETUP   //   ENTER BEGIN WAVE 01`;
       bannerY = TOP_H + MAP_H - 62;
     }
     this.banner.setText(banner).setVisible(!!banner).setY(bannerY).setColor(hex(color));
     if (banner) {
       const b = this.banner.getBounds();
       const box = new Phaser.Geom.Rectangle(b.x - 24, b.y - 14, b.width + 48, b.height + 28);
-      const over = s.phase === 'setup' && box.contains(s.pointer.x, s.pointer.y + TOP_H);
+      const over = this.m.phase === 'setup' && box.contains(s.pointer.x, s.pointer.y + TOP_H);
       const a = over ? 0.12 : 1;
       this.banner.setAlpha(a);
       h.fillStyle(C.panel, a).fillRect(box.x, box.y, box.width, box.height);
@@ -594,7 +579,7 @@ export class Renderer {
     const sel = s.selectedSoldier;
     if (s.mode === 'skill' && sel) hint = `${sel.def.skill.name.toUpperCase()}: CLICK A TARGET   (RIGHT-CLICK CANCELS)`;
     if (s.mode === 'fortify' && sel) {
-      hint = `FORTIFY: CLICK FLOOR FOR SANDBAGS OR A WINDOW TO BOARD IT UP (${s.fortifyCost(sel, 'sandbags')} SUPPLIES)   (RIGHT-CLICK CANCELS)`;
+      hint = `FORTIFY: CLICK FLOOR FOR SANDBAGS OR A WINDOW TO BOARD IT UP (${this.m.fortifyCost(sel, 'sandbags')} SUPPLIES)   (RIGHT-CLICK CANCELS)`;
     }
     if (s.hintTimer > 0) hint = s.hint;
     this.hint.setText(hint).setVisible(!!hint).setAlpha(s.mode !== 'move' && s.hintTimer <= 0 ? 0.75 + 0.25 * Math.sin(now * 6) : 1);
@@ -615,7 +600,7 @@ export class Renderer {
     card.name.setText(`[${i + 1}] ${so.def.name.toUpperCase()}`).setColor(hex(gone ? C.textDim : selected ? C.accent : C.text));
     card.big.setVisible(gone).setText(so.extracted ? 'EXTRACTED' : 'KILLED IN ACTION').setColor(hex(accent));
     card.sub.setVisible(gone).setText(so.extracted ? `${so.def.role.toUpperCase()}   //   SAFE` : `${so.def.role.toUpperCase()}   //   T+${clock(so.diedAt)}`).setColor(hex(accent));
-    card.role.setVisible(!gone).setText(`${so.def.role.toUpperCase()}${upgradeTags(so.upgrades)}`);
+    card.role.setVisible(!gone).setText(`${so.def.role.toUpperCase()}${upgradeTags(so.upgrades)}${so.kills ? `   ${so.kills}K` : ''}`);
     for (const t of [card.hpLabel, card.hp, card.skill, card.skillVal]) t.setVisible(!gone);
     if (gone) { card.status.setText(so.extracted ? 'EXFIL' : 'KIA').setColor(hex(accent)); return; }
 

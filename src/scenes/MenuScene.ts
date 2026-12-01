@@ -3,8 +3,9 @@
 import Phaser from 'phaser';
 import { Grid, type TileType } from '../core/grid';
 import { MAPS } from '../data/map';
-import { DEFAULT_SQUAD, ROSTER, SQUAD_SIZE } from '../data/units';
-import { LAYOUT } from '../ui/Renderer';
+import { ROSTER, SQUAD_SIZE } from '../data/units';
+import { LAYOUT } from '../ui/layout';
+import { loadSetup, saveSetup } from './settings';
 import { C, FONT, hex } from '../ui/theme';
 
 type Text = Phaser.GameObjects.Text;
@@ -51,10 +52,11 @@ export class MenuScene extends Phaser.Scene {
   constructor() { super('Menu'); }
 
   create() {
-    this.mapIndex = this.registry.get('mapIndex') ?? 0;
-    this.fog = this.registry.get('fog') ?? true;
-    this.squad = [...(this.registry.get('squad') ?? DEFAULT_SQUAD)];
-    this.auto = { ...(this.registry.get('autoSkills') ?? {}) };
+    const setup = loadSetup(this.registry);
+    this.mapIndex = setup.mapIndex;
+    this.fog = setup.fog;
+    this.squad = [...setup.squad];
+    this.auto = { ...setup.autoSkills };
     this.grids = MAPS.map((m) => new Grid(m));
     this.rows = [];
     this.cards = [];
@@ -101,10 +103,7 @@ export class MenuScene extends Phaser.Scene {
       this.fog = !this.fog;
     } else if (target === 'deploy') {
       if (!this.squad.length) { this.say('PICK AT LEAST ONE SOLDIER'); return; }
-      this.registry.set('mapIndex', this.mapIndex);
-      this.registry.set('fog', this.fog);
-      this.registry.set('squad', [...this.squad]);
-      this.registry.set('autoSkills', { ...this.auto });
+      saveSetup(this.registry, { mapIndex: this.mapIndex, fog: this.fog, squad: [...this.squad], autoSkills: { ...this.auto } });
       this.scene.start('Game');
     }
   }
@@ -127,7 +126,7 @@ export class MenuScene extends Phaser.Scene {
   private buildText() {
     this.text(PAD, 13, 'HOLDOUT', 18, C.text);
     this.text(PAD + 96, 17, '//  TACTICAL DEFENCE COMMAND  //  MISSION SETUP', 13, C.textDim);
-    this.text(W - PAD, 17, 'PROTOTYPE BUILD 0.5', 11, C.textFaint).setOrigin(1, 0);
+    this.text(W - PAD, 17, 'PROTOTYPE BUILD 0.6', 11, C.textFaint).setOrigin(1, 0);
 
     // operations list
     this.text(PAD, OPS_Y - 26, 'SELECT OPERATION', 12, C.accent);

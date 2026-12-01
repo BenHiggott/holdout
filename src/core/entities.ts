@@ -33,6 +33,8 @@ export class Soldier {
   opening = 0;
   /** Direction the soldier is facing, in radians (for drawing). */
   facing = -Math.PI / 2;
+  /** Enemies this soldier has killed this mission. */
+  kills = 0;
 
   constructor(public def: SoldierDef, pos: Point, tile: Point) {
     this.hp = def.maxHp;
@@ -82,10 +84,11 @@ export class Enemy {
   /** Direction the enemy is facing, in radians (for drawing). */
   facing = 0;
 
-  constructor(public def: EnemyDef, public x: number, public y: number, hpScale: number) {
+  /** `stagger` (0..1) offsets the first attack so a group doesn't fire in unison. */
+  constructor(public def: EnemyDef, public x: number, public y: number, hpScale: number, stagger = 0) {
     this.maxHp = Math.round(def.maxHp * hpScale);
     this.hp = this.maxHp;
-    this.attackTimer = Math.random() * def.attackInterval;
+    this.attackTimer = stagger * def.attackInterval;
   }
 
   get alive() { return this.hp > 0; }
@@ -112,7 +115,7 @@ export class Airdrop {
   get landed() { return this.fall <= 0; }
 }
 
-export interface Mine { x: number; y: number; arm: number; damage: number; radius: number }
+export interface Mine { x: number; y: number; arm: number; damage: number; radius: number; owner?: Soldier }
 export interface Flare { x: number; y: number; radius: number; life: number; maxLife: number }
 export interface Ghost { x: number; y: number; age: number; heavy: boolean }
 

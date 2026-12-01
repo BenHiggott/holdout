@@ -115,22 +115,48 @@ You need [Node.js](https://nodejs.org) (version 20 or newer).
 ```bash
 npm install
 npm run dev         # starts a local server, open the link it prints
-npm run build       # produces a playable build in dist/
+npm run build       # type-checks, then produces a playable build in dist/
+npm test            # runs the unit tests (rules, pathfinding, skills, airdrops, extraction)
 npm run check-maps  # checks every map: entry zones and the landing zone must be reachable
+npm run simulate    # plays hands-off missions on every map and reports how far the squad gets
 ```
 
-## Where things live
+`npm run simulate` takes options:
+
+```bash
+npm run simulate -- --map village --runs 30
+```
+
+```bash
+npm run simulate -- --squad engineer,breacher,scout,radio --seed 7
+```
+
+Every mission uses a seeded random number generator, so a given seed always plays out the same way. GitHub runs the build, the tests and the map check on every push (`.github/workflows/ci.yml`).
+
+The game remembers your last mission setup (map, squad, auto skills, fog) in the browser. It pauses itself if the window loses focus mid-mission.
+
+## How the code is organised
+
+The game rules and the display are kept separate. `src/sim/` holds the whole simulation and has no dependency on Phaser or the browser. That is what lets the tests and the simulator play missions without opening a page. The Phaser scenes turn clicks and keys into orders, step the simulation, and draw it.
 
 | File | What it holds |
 | --- | --- |
 | `src/data/map.ts` | Every level as text, one character per tile, plus zone names, wave count, landing zone and floor style. |
 | `src/data/units.ts` | Every balance number: the roster, enemies, skills, cover, structures, fortify costs, airdrops and upgrades, extraction, digging in, fog, and wave planning. |
+| `src/data/validateMap.ts` | The map checks used by `check-maps` and the tests. |
 | `src/core/grid.ts` | Tiles, line of sight, cover, destructible structures, pathfinding. |
 | `src/core/entities.ts` | Soldier, enemy, airdrop, mine and flare state. |
+| `src/core/rng.ts` | The seeded random number generator. |
+| `src/sim/Mission.ts` | One mission's state and rules: orders, waves, airdrops, fortifying, fog of war, extraction. |
+| `src/sim/combat.ts` | Soldiers and enemies each tick: moving, shooting, smashing through, digging in, mines. |
+| `src/sim/skills.ts` | What each skill does, and the AI that uses them on AUTO. |
 | `src/scenes/MenuScene.ts` | Mission setup: operation list, squad selection, options. |
-| `src/scenes/GameScene.ts` | The game rules, controls, soldier skill AI, airdrops and extraction. |
+| `src/scenes/GameScene.ts` | The mission screen: input, selection, pause. It drives a `Mission`. |
+| `src/scenes/settings.ts` | Remembering the player's mission setup. |
 | `src/ui/Renderer.ts` | Everything drawn during a mission: units, effects, HUD. |
 | `src/ui/terrain.ts` | Textured walls, floors, ground, vehicles and the landing pad. |
 | `src/ui/figures.ts` | Soldier and enemy figures, the helicopter and supply crates. |
-| `src/ui/theme.ts` | Every colour and the font. Change the look here. |
+| `src/ui/theme.ts`, `src/ui/layout.ts` | Every colour, the font, and screen layout. |
+| `tests/` | Unit tests (vitest). |
+| `scripts/` | `check-maps` and `simulate`. |
 | `DESIGN.md` | The design vision and roadmap. |

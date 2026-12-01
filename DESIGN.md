@@ -99,6 +99,28 @@ A 2D top-down tactical survival shooter. The player is a **commander**, not a sh
 
 ## Conventions
 - Balance numbers belong in `src/data/units.ts`, not inline in game logic.
+- Game rules belong in `src/sim/` and must not import Phaser or touch the browser. Anything the display needs to react to, such as screen shake, goes out through `Mission.events`.
+- All randomness in the simulation goes through `mission.rng`, never `Math.random`, so seeded runs repeat exactly.
 - Levels are text maps, 40×22, with the legend at the top of `map.ts`. Run `npm run check-maps` after editing a map.
-- Run `npm run build` (it type-checks first) before committing.
-- Automated browser tests can fast-forward the simulation by setting `window.__speed` (1–8 steps per frame). It has no effect in normal play.
+- Before committing, run `npm run build` (it type-checks first) and `npm test`.
+- After a balance change, run `npm run simulate` and compare against the baseline below.
+- Automated browser tests can fast-forward a mission by setting `scene.speed` (1–8 simulation steps per frame) on the Game scene.
+
+## Balance baseline
+
+These are hands-off results: the default squad holds its start positions with AUTO skills, then runs for the landing zone. They are from `npm run simulate -- --runs 8`, seeds 1–8. A real player who fortifies, repositions and collects airdrops should beat them comfortably.
+
+| Map | Waves held | Extracted | Wiped |
+| --- | --- | --- | --- |
+| Blockhouse | 5.8 / 8 | 0% | 100% |
+| Offices | 8.0 / 8 | 100% | 0% |
+| Warehouse | 9.3 / 10 | 50% | 50% |
+| Farmstead | 4.3 / 8 | 0% | 100% |
+| Compound | 6.3 / 10 | 0% | 100% |
+| Rail Depot | 7.5 / 8 | 63% | 38% |
+| Village | 6.5 / 8 | 0% | 100% |
+
+What the numbers suggest:
+- Offices is too forgiving, because its central crossroads start covers all four corridors.
+- Farmstead is the harshest.
+- Rail Depot builds up the most dug-in enemies (about 10 by extraction).

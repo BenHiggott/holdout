@@ -28,6 +28,48 @@ const FULL_COVER = new Set<TileType>(['wall', 'vehicle', 'boarded']);
 const HALF_COVER = new Set<TileType>(['window', 'broken', 'crate', 'desk', 'sandbags', 'lowwall']);
 
 export const ORTHO = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+const DIRS = [[1, 0, 1], [-1, 0, 1], [0, 1, 1], [0, -1, 1], [1, 1, Math.SQRT2], [1, -1, Math.SQRT2], [-1, 1, Math.SQRT2], [-1, -1, Math.SQRT2]];
+
+/** Binary min-heap of (tile index, cost) pairs for Dijkstra. */
+class MinHeap {
+  private ids: number[] = [];
+  private keys: number[] = [];
+  get size() { return this.ids.length; }
+
+  push(id: number, key: number) {
+    const { ids, keys } = this;
+    let i = ids.length;
+    ids.push(id); keys.push(key);
+    while (i > 0) {
+      const p = (i - 1) >> 1;
+      if (keys[p] <= key) break;
+      ids[i] = ids[p]; keys[i] = keys[p];
+      i = p;
+    }
+    ids[i] = id; keys[i] = key;
+  }
+
+  pop(): [number, number] {
+    const { ids, keys } = this;
+    const top: [number, number] = [ids[0], keys[0]];
+    const lastId = ids.pop()!, lastKey = keys.pop()!;
+    const n = ids.length;
+    if (n) {
+      let i = 0;
+      for (;;) {
+        const l = 2 * i + 1, r = l + 1;
+        let m = i, mk = lastKey;
+        if (l < n && keys[l] < mk) { m = l; mk = keys[l]; }
+        if (r < n && keys[r] < mk) { m = r; }
+        if (m === i) break;
+        ids[i] = ids[m]; keys[i] = keys[m];
+        i = m;
+      }
+      ids[i] = lastId; keys[i] = lastKey;
+    }
+    return top;
+  }
+}
 
 export class Grid {
   readonly width: number;
@@ -252,30 +294,24 @@ export class Grid {
   distanceField(sources: Point[], mode: MoveMode): Float32Array {
     const W = this.width, H = this.height;
     const dist = new Float32Array(W * H).fill(Infinity);
-    const open: number[] = [];
+    const open = new MinHeap();
     for (const s of sources) {
       if (!this.inBounds(s.x, s.y)) continue;
       dist[s.y * W + s.x] = 0;
-      open.push(s.y * W + s.x);
+      open.push(s.y * W + s.x, 0);
     }
-    const DIRS = [[1, 0, 1], [-1, 0, 1], [0, 1, 1], [0, -1, 1], [1, 1, Math.SQRT2], [1, -1, Math.SQRT2], [-1, 1, Math.SQRT2], [-1, -1, Math.SQRT2]];
-    while (open.length) {
-      let bi = 0;
-      for (let i = 1; i < open.length; i++) if (dist[open[i]] < dist[open[bi]]) bi = i;
-      const cur = open[bi];
-      open[bi] = open[open.length - 1];
-      open.pop();
+    while (open.size) {
+      const [cur, d] = open.pop();
+      // stale entry: a shorter route was already found (dist is float32, so allow for rounding)
+      if (d > dist[cur] + 1e-3) continue;
       const cx = cur % W, cy = (cur / W) | 0;
       // A unit on the neighbour tile would step *into* cur, so cur's entry cost applies.
       const extra = this.enterCost(cx, cy);
       for (const [ox, oy, cost] of DIRS) {
         if (!this.canStep(cx, cy, ox, oy, mode)) continue;
-        const nx = cx + ox, ny = cy + oy;
-        const nd = dist[cur] + cost + extra;
-        if (nd < dist[ny * W + nx]) {
-          if (dist[ny * W + nx] === Infinity) open.push(ny * W + nx);
-          dist[ny * W + nx] = nd;
-        }
+        const ni = (cy + oy) * W + cx + ox;
+        const nd = d + cost + extra;
+        if (nd < dist[ni]) { dist[ni] = nd; open.push(ni, nd); }
       }
     }
     return dist;

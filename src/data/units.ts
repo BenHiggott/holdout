@@ -1,3 +1,5 @@
+import type { Rng } from '../core/rng';
+
 // UNIT & ENEMY DEFINITIONS
 // All balance numbers live here. Distances are in tiles, times in seconds.
 
@@ -18,6 +20,8 @@ export interface SkillDef {
   duration?: number;
 }
 
+export type WeaponLook = 'rifle' | 'sniper' | 'lmg' | 'shotgun' | 'pistol' | 'none';
+
 export interface SoldierDef {
   id: string;
   name: string;
@@ -33,6 +37,8 @@ export interface SoldierDef {
   fireInterval: number;
   accuracy: number; // 0..1 base chance to hit
   skill: SkillDef;
+  /** What the soldier carries, for drawing. */
+  weapon: WeaponLook;
   /** Passive traits. */
   visionBonus?: number; // extra tiles of sight beyond the usual
   buildSpeed?: number; // fortification work speed multiplier
@@ -57,7 +63,7 @@ export interface EnemyDef {
 /** Everyone available for selection. Pick up to SQUAD_SIZE on the mission setup screen. */
 export const ROSTER: SoldierDef[] = [
   {
-    id: 'rifleman', name: 'Hale', role: 'Rifleman', code: 'RFL',
+    id: 'rifleman', name: 'Hale', role: 'Rifleman', code: 'RFL', weapon: 'rifle',
     bio: 'Twelve years in. Steady, dependable, never first to panic.',
     maxHp: 100, speed: 3.2, range: 9, damage: 18, fireInterval: 0.5, accuracy: 0.8,
     skill: {
@@ -67,7 +73,7 @@ export const ROSTER: SoldierDef[] = [
     },
   },
   {
-    id: 'gunner', name: 'Brick', role: 'Machine Gunner', code: 'MG',
+    id: 'gunner', name: 'Brick', role: 'Machine Gunner', code: 'MG', weapon: 'lmg',
     bio: 'Carries the gun nobody else wants to carry. Likes it that way.',
     maxHp: 140, speed: 2.4, range: 8, damage: 9, fireInterval: 0.14, accuracy: 0.5,
     skill: {
@@ -77,7 +83,7 @@ export const ROSTER: SoldierDef[] = [
     },
   },
   {
-    id: 'sniper', name: 'Vega', role: 'Sniper', code: 'SNP',
+    id: 'sniper', name: 'Vega', role: 'Sniper', code: 'SNP', weapon: 'sniper',
     bio: 'Patient to a fault. Counts shots, not kills.',
     maxHp: 70, speed: 3.0, range: 14, damage: 65, fireInterval: 1.6, accuracy: 0.95,
     skill: {
@@ -87,7 +93,7 @@ export const ROSTER: SoldierDef[] = [
     },
   },
   {
-    id: 'medic', name: 'Doc', role: 'Medic', code: 'MED',
+    id: 'medic', name: 'Doc', role: 'Medic', code: 'MED', weapon: 'pistol',
     bio: 'Former paramedic. Never stops talking while working.',
     maxHp: 90, speed: 3.4, range: 7, damage: 12, fireInterval: 0.6, accuracy: 0.7,
     skill: {
@@ -97,7 +103,7 @@ export const ROSTER: SoldierDef[] = [
     },
   },
   {
-    id: 'engineer', name: 'Kowalski', role: 'Combat Engineer', code: 'ENG',
+    id: 'engineer', name: 'Kowalski', role: 'Combat Engineer', code: 'ENG', weapon: 'rifle',
     bio: 'Can make a wall out of anything. Has done, more than once.',
     maxHp: 110, speed: 3.0, range: 7, damage: 14, fireInterval: 0.55, accuracy: 0.7,
     buildSpeed: 2, fortifyDiscount: 1, trait: 'Builds twice as fast, and fortifications cost 1 less.',
@@ -108,7 +114,7 @@ export const ROSTER: SoldierDef[] = [
     },
   },
   {
-    id: 'breacher', name: 'Ortiz', role: 'Breacher', code: 'BRC',
+    id: 'breacher', name: 'Ortiz', role: 'Breacher', code: 'BRC', weapon: 'shotgun',
     bio: 'First through every door. Shotgun, no subtlety.',
     maxHp: 130, speed: 3.3, range: 4.5, damage: 30, fireInterval: 0.85, accuracy: 0.9,
     trait: 'Shotgun: short range, heavy damage.',
@@ -119,7 +125,7 @@ export const ROSTER: SoldierDef[] = [
     },
   },
   {
-    id: 'scout', name: 'Reyes', role: 'Scout', code: 'SCT',
+    id: 'scout', name: 'Reyes', role: 'Scout', code: 'SCT', weapon: 'rifle',
     bio: 'Quietest person in any room. Sees everything twice.',
     maxHp: 85, speed: 4.2, range: 9, damage: 15, fireInterval: 0.45, accuracy: 0.8,
     visionBonus: 5, trait: 'Fast, and sees 5 tiles further through the fog.',
@@ -130,7 +136,7 @@ export const ROSTER: SoldierDef[] = [
     },
   },
   {
-    id: 'radio', name: 'Sparks', role: 'Radio Operator', code: 'RTO',
+    id: 'radio', name: 'Sparks', role: 'Radio Operator', code: 'RTO', weapon: 'rifle',
     bio: 'Knows every pilot by voice. They answer when Sparks calls.',
     maxHp: 95, speed: 3.2, range: 8, damage: 15, fireInterval: 0.5, accuracy: 0.75,
     trait: 'Can call in extra airdrops.',
@@ -270,9 +276,9 @@ export interface WavePlan {
 }
 
 /** Plan wave n (1-based): where it comes from, what kind of attack it is, and who is in it. */
-export function planWave(n: number, zoneIds: string[]): WavePlan {
-  const pick = <T>(arr: T[]) => arr[Math.floor(Math.random() * arr.length)];
-  const shuffled = [...zoneIds].sort(() => Math.random() - 0.5);
+export function planWave(n: number, zoneIds: string[], rng: Rng): WavePlan {
+  const pick = <T>(arr: T[]) => rng.pick(arr);
+  const shuffled = rng.shuffle([...zoneIds]);
 
   let kind: WaveKind;
   let zoneCount: number;
@@ -291,10 +297,7 @@ export function planWave(n: number, zoneIds: string[]): WavePlan {
   for (let i = 0; i < rushers; i++) types.push('rusher');
   for (let i = 0; i < gunmen; i++) types.push('gunman');
   for (let i = 0; i < heavies; i++) types.push('heavy');
-  for (let i = types.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [types[i], types[j]] = [types[j], types[i]];
-  }
+  rng.shuffle(types);
   return {
     number: n,
     kind,

@@ -5,7 +5,9 @@ import type Phaser from 'phaser';
 import { C } from './theme';
 
 type Gfx = Phaser.GameObjects.Graphics;
-export type Weapon = 'rifle' | 'sniper' | 'lmg' | 'shotgun' | 'pistol' | 'none';
+import type { WeaponLook } from '../data/units';
+
+export type Weapon = WeaponLook;
 
 /** Polygon points for an ellipse with semi-axes a (sideways) and b (forwards), rotated to `facing`. */
 function ellipse(x: number, y: number, a: number, b: number, facing: number, n = 14) {
